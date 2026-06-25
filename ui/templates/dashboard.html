@@ -1,0 +1,925 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trading Platform — Monitor</title>
+    <meta name="description" content="Multi-agent trading platform monitoring dashboard">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-primary: #0a0e1a;
+            --bg-secondary: #111827;
+            --bg-card: #1a2035;
+            --bg-card-hover: #1f2847;
+            --border: #2a3352;
+            --border-glow: #3b82f620;
+            --text-primary: #e2e8f0;
+            --text-secondary: #94a3b8;
+            --text-muted: #64748b;
+            --accent-blue: #3b82f6;
+            --accent-cyan: #06b6d4;
+            --accent-emerald: #10b981;
+            --accent-amber: #f59e0b;
+            --accent-rose: #f43f5e;
+            --accent-violet: #8b5cf6;
+            --gradient-main: linear-gradient(135deg, #3b82f6 0%, #06b6d4 50%, #8b5cf6 100%);
+            --gradient-buy: linear-gradient(135deg, #10b981, #06b6d4);
+            --gradient-sell: linear-gradient(135deg, #f43f5e, #f59e0b);
+            --shadow-card: 0 4px 24px rgba(0, 0, 0, 0.3);
+            --shadow-glow: 0 0 30px rgba(59, 130, 246, 0.1);
+            --radius: 12px;
+            --radius-sm: 8px;
+            --transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            line-height: 1.6;
+            min-height: 100vh;
+            overflow-x: hidden;
+        }
+
+        /* Subtle animated background */
+        body::before {
+            content: '';
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background:
+                radial-gradient(ellipse at 20% 50%, rgba(59, 130, 246, 0.06) 0%, transparent 60%),
+                radial-gradient(ellipse at 80% 20%, rgba(139, 92, 246, 0.05) 0%, transparent 60%),
+                radial-gradient(ellipse at 50% 80%, rgba(6, 182, 212, 0.04) 0%, transparent 60%);
+            pointer-events: none;
+            z-index: 0;
+        }
+
+        .container {
+            max-width: 1440px;
+            margin: 0 auto;
+            padding: 0 24px;
+            position: relative;
+            z-index: 1;
+        }
+
+        /* ── Header ─────────────────────────────────── */
+        header {
+            padding: 24px 0;
+            border-bottom: 1px solid var(--border);
+            margin-bottom: 32px;
+            backdrop-filter: blur(10px);
+            position: sticky;
+            top: 0;
+            z-index: 100;
+            background: rgba(10, 14, 26, 0.85);
+        }
+
+        .header-inner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 16px;
+        }
+
+        .logo {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .logo-icon {
+            width: 40px; height: 40px;
+            background: var(--gradient-main);
+            border-radius: 10px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 20px;
+            box-shadow: 0 4px 16px rgba(59, 130, 246, 0.3);
+        }
+
+        .logo h1 {
+            font-size: 1.25rem;
+            font-weight: 700;
+            background: var(--gradient-main);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .logo .subtitle {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            font-weight: 400;
+        }
+
+        .header-controls {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        /* ── Buttons ─────────────────────────────────── */
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 16px;
+            border-radius: var(--radius-sm);
+            border: 1px solid var(--border);
+            background: var(--bg-card);
+            color: var(--text-primary);
+            font-family: 'Inter', sans-serif;
+            font-size: 0.8rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: var(--transition);
+            white-space: nowrap;
+        }
+
+        .btn:hover {
+            background: var(--bg-card-hover);
+            border-color: var(--accent-blue);
+            box-shadow: 0 0 16px rgba(59, 130, 246, 0.15);
+            transform: translateY(-1px);
+        }
+
+        .btn:active { transform: translateY(0); }
+
+        .btn-primary {
+            background: var(--accent-blue);
+            border-color: var(--accent-blue);
+            color: white;
+        }
+
+        .btn-primary:hover {
+            background: #2563eb;
+            box-shadow: 0 0 20px rgba(59, 130, 246, 0.3);
+        }
+
+        .btn-danger {
+            border-color: var(--accent-rose);
+            color: var(--accent-rose);
+        }
+
+        .btn-danger:hover {
+            background: rgba(244, 63, 94, 0.12);
+            box-shadow: 0 0 16px rgba(244, 63, 94, 0.15);
+        }
+
+        .btn-success {
+            border-color: var(--accent-emerald);
+            color: var(--accent-emerald);
+        }
+
+        .btn-success:hover {
+            background: rgba(16, 185, 129, 0.12);
+            box-shadow: 0 0 16px rgba(16, 185, 129, 0.15);
+        }
+
+        .btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none !important;
+        }
+
+        /* ── Status bar ─────────────────────────────── */
+        .status-bar {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 16px;
+            margin-bottom: 32px;
+        }
+
+        .stat-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 20px;
+            transition: var(--transition);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .stat-card::before {
+            content: '';
+            position: absolute;
+            top: 0; left: 0; right: 0;
+            height: 3px;
+            background: var(--gradient-main);
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+
+        .stat-card:hover {
+            border-color: var(--accent-blue);
+            box-shadow: var(--shadow-glow);
+            transform: translateY(-2px);
+        }
+
+        .stat-card:hover::before { opacity: 1; }
+
+        .stat-label {
+            font-size: 0.75rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--text-muted);
+            margin-bottom: 4px;
+            font-weight: 500;
+        }
+
+        .stat-value {
+            font-size: 1.75rem;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .stat-sub {
+            font-size: 0.75rem;
+            color: var(--text-secondary);
+            margin-top: 4px;
+        }
+
+        /* ── Status indicators ────────────────────────── */
+        .status-dot {
+            display: inline-block;
+            width: 8px; height: 8px;
+            border-radius: 50%;
+            margin-right: 6px;
+            vertical-align: middle;
+        }
+
+        .status-running { background: var(--accent-emerald); box-shadow: 0 0 8px rgba(16, 185, 129, 0.5); }
+        .status-stopped { background: var(--text-muted); }
+        .status-paused { background: var(--accent-amber); box-shadow: 0 0 8px rgba(245, 158, 11, 0.5); }
+        .status-error { background: var(--accent-rose); box-shadow: 0 0 8px rgba(244, 63, 94, 0.5); }
+
+        @keyframes pulse-dot {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        .status-running { animation: pulse-dot 2s ease-in-out infinite; }
+
+        /* ── Panels / Cards ──────────────────────────── */
+        .grid-2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 24px;
+            margin-bottom: 24px;
+        }
+
+        .grid-3 {
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 24px;
+            margin-bottom: 24px;
+        }
+
+        @media (max-width: 1100px) {
+            .grid-3 { grid-template-columns: 1fr; }
+        }
+
+        @media (max-width: 900px) {
+            .grid-2 { grid-template-columns: 1fr; }
+        }
+
+        .panel {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            overflow: hidden;
+            box-shadow: var(--shadow-card);
+        }
+
+        .panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 16px 20px;
+            border-bottom: 1px solid var(--border);
+            background: rgba(26, 32, 53, 0.6);
+        }
+
+        .panel-title {
+            font-size: 0.9rem;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .panel-body {
+            padding: 0;
+            max-height: 420px;
+            overflow-y: auto;
+        }
+
+        .panel-body::-webkit-scrollbar { width: 6px; }
+        .panel-body::-webkit-scrollbar-track { background: transparent; }
+        .panel-body::-webkit-scrollbar-thumb {
+            background: var(--border);
+            border-radius: 3px;
+        }
+
+        /* ── Tables ──────────────────────────────────── */
+        .data-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.8rem;
+        }
+
+        .data-table th {
+            text-align: left;
+            padding: 10px 16px;
+            color: var(--text-muted);
+            font-weight: 500;
+            text-transform: uppercase;
+            font-size: 0.7rem;
+            letter-spacing: 0.04em;
+            background: rgba(26, 32, 53, 0.3);
+            border-bottom: 1px solid var(--border);
+            position: sticky;
+            top: 0;
+            z-index: 1;
+        }
+
+        .data-table td {
+            padding: 10px 16px;
+            border-bottom: 1px solid rgba(42, 51, 82, 0.4);
+            color: var(--text-secondary);
+            vertical-align: middle;
+        }
+
+        .data-table tbody tr {
+            transition: background 0.15s;
+        }
+
+        .data-table tbody tr:hover {
+            background: rgba(59, 130, 246, 0.04);
+        }
+
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 10px;
+            border-radius: 20px;
+            font-size: 0.7rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+
+        .badge-buy {
+            background: rgba(16, 185, 129, 0.12);
+            color: var(--accent-emerald);
+            border: 1px solid rgba(16, 185, 129, 0.25);
+        }
+
+        .badge-sell {
+            background: rgba(244, 63, 94, 0.12);
+            color: var(--accent-rose);
+            border: 1px solid rgba(244, 63, 94, 0.25);
+        }
+
+        .badge-hold {
+            background: rgba(100, 116, 139, 0.12);
+            color: var(--text-muted);
+            border: 1px solid rgba(100, 116, 139, 0.25);
+        }
+
+        .badge-pending {
+            background: rgba(245, 158, 11, 0.12);
+            color: var(--accent-amber);
+            border: 1px solid rgba(245, 158, 11, 0.25);
+        }
+
+        .badge-executed {
+            background: rgba(16, 185, 129, 0.12);
+            color: var(--accent-emerald);
+            border: 1px solid rgba(16, 185, 129, 0.25);
+        }
+
+        .badge-blocked {
+            background: rgba(244, 63, 94, 0.12);
+            color: var(--accent-rose);
+            border: 1px solid rgba(244, 63, 94, 0.25);
+        }
+
+        .badge-rejected {
+            background: rgba(139, 92, 246, 0.12);
+            color: var(--accent-violet);
+            border: 1px solid rgba(139, 92, 246, 0.25);
+        }
+
+        .confidence-bar {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.75rem;
+        }
+
+        .confidence-track {
+            width: 60px;
+            height: 5px;
+            background: rgba(255,255,255,0.06);
+            border-radius: 3px;
+            overflow: hidden;
+        }
+
+        .confidence-fill {
+            height: 100%;
+            border-radius: 3px;
+            transition: width 0.5s ease;
+        }
+
+        .conf-high { background: var(--accent-emerald); }
+        .conf-mid { background: var(--accent-amber); }
+        .conf-low { background: var(--accent-rose); }
+
+        /* ── Log panel ───────────────────────────────── */
+        .log-entry {
+            padding: 8px 16px;
+            border-bottom: 1px solid rgba(42, 51, 82, 0.3);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.72rem;
+            display: flex;
+            gap: 12px;
+            line-height: 1.5;
+        }
+
+        .log-time {
+            color: var(--text-muted);
+            white-space: nowrap;
+            min-width: 80px;
+        }
+
+        .log-level {
+            font-weight: 600;
+            min-width: 55px;
+            text-transform: uppercase;
+        }
+
+        .log-level-info { color: var(--accent-blue); }
+        .log-level-warning { color: var(--accent-amber); }
+        .log-level-error { color: var(--accent-rose); }
+        .log-level-debug { color: var(--text-muted); }
+
+        .log-source {
+            color: var(--accent-violet);
+            min-width: 100px;
+        }
+
+        .log-msg {
+            color: var(--text-secondary);
+            word-break: break-word;
+        }
+
+        /* ── Empty state ─────────────────────────────── */
+        .empty-state {
+            padding: 48px 24px;
+            text-align: center;
+            color: var(--text-muted);
+            font-size: 0.85rem;
+        }
+
+        .empty-state .icon {
+            font-size: 2rem;
+            margin-bottom: 12px;
+            opacity: 0.5;
+        }
+
+        /* ── Toast ───────────────────────────────────── */
+        .toast-container {
+            position: fixed;
+            bottom: 24px;
+            right: 24px;
+            z-index: 9999;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .toast {
+            padding: 12px 20px;
+            border-radius: var(--radius-sm);
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            color: var(--text-primary);
+            font-size: 0.8rem;
+            box-shadow: var(--shadow-card);
+            animation: toast-in 0.3s ease-out;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        @keyframes toast-in {
+            from { opacity: 0; transform: translateY(16px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .toast-success { border-color: var(--accent-emerald); }
+        .toast-error { border-color: var(--accent-rose); }
+
+        /* ── Refresh indicator ────────────────────────── */
+        .refresh-indicator {
+            font-size: 0.7rem;
+            color: var(--text-muted);
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .refresh-dot {
+            width: 6px; height: 6px;
+            border-radius: 50%;
+            background: var(--accent-emerald);
+            animation: pulse-dot 3s ease-in-out infinite;
+        }
+
+        /* ── Footer ──────────────────────────────────── */
+        footer {
+            padding: 24px 0;
+            text-align: center;
+            color: var(--text-muted);
+            font-size: 0.72rem;
+            border-top: 1px solid var(--border);
+            margin-top: 40px;
+        }
+    </style>
+</head>
+<body>
+
+<header>
+    <div class="container header-inner">
+        <div class="logo">
+            <div class="logo-icon">⚡</div>
+            <div>
+                <h1>Trading Platform</h1>
+                <div class="subtitle">Multi-Agent Monitor</div>
+            </div>
+        </div>
+        <div class="header-controls">
+            <button class="btn btn-success" onclick="apiCall('/api/news-agent/start', 'News agent started')" id="btn-start-news">▶ Start News Agent</button>
+            <button class="btn btn-danger" onclick="apiCall('/api/news-agent/stop', 'News agent stopped')" id="btn-stop-news">■ Stop News Agent</button>
+            <button class="btn" onclick="apiCall('/api/news-agent/scan', 'Manual scan triggered')" id="btn-scan">🔍 Manual Scan</button>
+            <button class="btn btn-primary" onclick="toggleTrading()" id="btn-trading">⏸ Pause Trading</button>
+        </div>
+    </div>
+</header>
+
+<main class="container">
+
+    <!-- Status Cards -->
+    <section class="status-bar" id="status-bar">
+        <div class="stat-card">
+            <div class="stat-label">Technical Bot</div>
+            <div class="stat-value" id="stat-tech-status">
+                <span class="status-dot status-stopped"></span>—
+            </div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">News Agent</div>
+            <div class="stat-value" id="stat-news-status">
+                <span class="status-dot status-stopped"></span>—
+            </div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Trading</div>
+            <div class="stat-value" id="stat-trading">—</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Trades Today</div>
+            <div class="stat-value" id="stat-trades-today">0</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Pending</div>
+            <div class="stat-value" id="stat-pending">0</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Blocked</div>
+            <div class="stat-value" id="stat-blocked">0</div>
+        </div>
+    </section>
+
+    <!-- Signals + Pending -->
+    <section class="grid-2">
+        <!-- Latest Signals -->
+        <div class="panel">
+            <div class="panel-header">
+                <div class="panel-title">📡 Latest Signals</div>
+                <div class="refresh-indicator"><span class="refresh-dot"></span> Live</div>
+            </div>
+            <div class="panel-body" id="signals-panel">
+                <div class="empty-state"><div class="icon">📡</div>No signals yet</div>
+            </div>
+        </div>
+
+        <!-- Pending Confirmations -->
+        <div class="panel">
+            <div class="panel-header">
+                <div class="panel-title">⏳ Pending Confirmations</div>
+            </div>
+            <div class="panel-body" id="pending-panel">
+                <div class="empty-state"><div class="icon">✅</div>No pending trades</div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Trades + Blocked -->
+    <section class="grid-2">
+        <!-- Recent Trades -->
+        <div class="panel">
+            <div class="panel-header">
+                <div class="panel-title">💰 Recent Trades</div>
+            </div>
+            <div class="panel-body" id="trades-panel">
+                <div class="empty-state"><div class="icon">💰</div>No trades yet</div>
+            </div>
+        </div>
+
+        <!-- Blocked Trades -->
+        <div class="panel">
+            <div class="panel-header">
+                <div class="panel-title">🚫 Blocked Trades</div>
+            </div>
+            <div class="panel-body" id="blocked-panel">
+                <div class="empty-state"><div class="icon">🛡️</div>No blocked trades</div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Logs -->
+    <section>
+        <div class="panel">
+            <div class="panel-header">
+                <div class="panel-title">📋 Event Log</div>
+                <div class="refresh-indicator"><span class="refresh-dot"></span> Auto-refresh 5s</div>
+            </div>
+            <div class="panel-body" id="logs-panel" style="max-height: 320px;">
+                <div class="empty-state"><div class="icon">📋</div>No log entries yet</div>
+            </div>
+        </div>
+    </section>
+
+</main>
+
+<footer>
+    <div class="container">
+        Multi-Agent Trading Platform · Paper Mode · Not Financial Advice
+    </div>
+</footer>
+
+<div class="toast-container" id="toast-container"></div>
+
+<script>
+    const API_BASE = '';
+    let tradingEnabled = true;
+
+    // ── API helper ──────────────────────────────────
+    async function apiFetch(path) {
+        try {
+            const res = await fetch(API_BASE + path);
+            return await res.json();
+        } catch (e) {
+            console.error('API error:', e);
+            return null;
+        }
+    }
+
+    async function apiCall(path, successMsg) {
+        try {
+            const res = await fetch(API_BASE + path, { method: 'POST' });
+            const data = await res.json();
+            if (res.ok) {
+                showToast(successMsg || 'Done', 'success');
+            } else {
+                showToast(data.error || 'Error', 'error');
+            }
+            refreshAll();
+        } catch (e) {
+            showToast('Network error', 'error');
+        }
+    }
+
+    // ── Toast ───────────────────────────────────────
+    function showToast(msg, type = 'success') {
+        const container = document.getElementById('toast-container');
+        const toast = document.createElement('div');
+        toast.className = `toast toast-${type}`;
+        toast.innerHTML = `${type === 'success' ? '✅' : '⚠️'} ${msg}`;
+        container.appendChild(toast);
+        setTimeout(() => toast.remove(), 4000);
+    }
+
+    // ── Trading toggle ──────────────────────────────
+    async function toggleTrading() {
+        const path = tradingEnabled ? '/api/trading/pause' : '/api/trading/resume';
+        const msg = tradingEnabled ? 'Trading paused' : 'Trading resumed';
+        await apiCall(path, msg);
+    }
+
+    // ── Confidence bar ──────────────────────────────
+    function confBar(val) {
+        const pct = Math.round(val * 100);
+        const cls = val >= 0.75 ? 'conf-high' : val >= 0.5 ? 'conf-mid' : 'conf-low';
+        return `<span class="confidence-bar">
+            <span class="confidence-track">
+                <span class="confidence-fill ${cls}" style="width:${pct}%"></span>
+            </span>
+            ${pct}%
+        </span>`;
+    }
+
+    function dirBadge(dir) {
+        const cls = dir === 'BUY' ? 'badge-buy' : dir === 'SELL' ? 'badge-sell' : 'badge-hold';
+        return `<span class="badge ${cls}">${dir}</span>`;
+    }
+
+    function statusBadge(status) {
+        const map = {
+            'executed': 'badge-executed',
+            'blocked': 'badge-blocked',
+            'pending_confirmation': 'badge-pending',
+            'rejected': 'badge-rejected',
+            'confirmed': 'badge-executed',
+        };
+        return `<span class="badge ${map[status] || 'badge-hold'}">${status.replace('_', ' ')}</span>`;
+    }
+
+    function statusDot(status) {
+        const cls = {
+            'running': 'status-running',
+            'stopped': 'status-stopped',
+            'paused': 'status-paused',
+            'error': 'status-error',
+        }[status] || 'status-stopped';
+        return `<span class="status-dot ${cls}"></span>${status}`;
+    }
+
+    function shortTime(iso) {
+        if (!iso) return '—';
+        const d = new Date(iso);
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    }
+
+    // ── Refresh functions ───────────────────────────
+    async function refreshStatus() {
+        const data = await apiFetch('/api/status');
+        if (!data) return;
+
+        document.getElementById('stat-tech-status').innerHTML = statusDot(data.technical_bot_status);
+        document.getElementById('stat-news-status').innerHTML = statusDot(data.news_agent_status);
+        document.getElementById('stat-trading').innerHTML = data.trading_enabled
+            ? '<span style="color:var(--accent-emerald)">✅ Active</span>'
+            : '<span style="color:var(--accent-rose)">⛔ Paused</span>';
+        document.getElementById('stat-trades-today').textContent = data.trades_today;
+        document.getElementById('stat-pending').textContent = data.pending_confirmations;
+        document.getElementById('stat-blocked').textContent = data.blocked_trades_count;
+
+        tradingEnabled = data.trading_enabled;
+        const btn = document.getElementById('btn-trading');
+        btn.textContent = tradingEnabled ? '⏸ Pause Trading' : '▶ Resume Trading';
+        btn.className = tradingEnabled ? 'btn btn-danger' : 'btn btn-success';
+    }
+
+    async function refreshSignals() {
+        const data = await apiFetch('/api/signals?limit=15');
+        const panel = document.getElementById('signals-panel');
+        if (!data || data.length === 0) {
+            panel.innerHTML = '<div class="empty-state"><div class="icon">📡</div>No signals yet</div>';
+            return;
+        }
+        let html = `<table class="data-table"><thead><tr>
+            <th>Asset</th><th>Dir</th><th>Confidence</th><th>Horizon</th><th>Reason</th>
+        </tr></thead><tbody>`;
+        for (const s of data) {
+            html += `<tr>
+                <td style="color:var(--text-primary);font-weight:500">${s.asset}</td>
+                <td>${dirBadge(s.direction)}</td>
+                <td>${confBar(s.confidence)}</td>
+                <td style="font-size:0.72rem">${s.time_horizon}</td>
+                <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${s.reason}">${s.reason}</td>
+            </tr>`;
+        }
+        html += '</tbody></table>';
+        panel.innerHTML = html;
+    }
+
+    async function refreshPending() {
+        const data = await apiFetch('/api/pending');
+        const panel = document.getElementById('pending-panel');
+        if (!data || data.length === 0) {
+            panel.innerHTML = '<div class="empty-state"><div class="icon">✅</div>No pending trades</div>';
+            return;
+        }
+        let html = `<table class="data-table"><thead><tr>
+            <th>Symbol</th><th>Dir</th><th>Confidence</th><th>Reason</th><th>Actions</th>
+        </tr></thead><tbody>`;
+        for (const p of data) {
+            html += `<tr>
+                <td style="color:var(--text-primary);font-weight:500">${p.symbol}</td>
+                <td>${dirBadge(p.direction)}</td>
+                <td>${confBar(p.confidence)}</td>
+                <td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${p.reasoning}</td>
+                <td>
+                    <button class="btn btn-success" style="padding:4px 10px;font-size:0.7rem" onclick="apiCall('/api/confirm/${p.trade_id}','Trade confirmed')">✅</button>
+                    <button class="btn btn-danger" style="padding:4px 10px;font-size:0.7rem" onclick="apiCall('/api/reject/${p.trade_id}','Trade rejected')">❌</button>
+                </td>
+            </tr>`;
+        }
+        html += '</tbody></table>';
+        panel.innerHTML = html;
+    }
+
+    async function refreshTrades() {
+        const data = await apiFetch('/api/trades?limit=15');
+        const panel = document.getElementById('trades-panel');
+        if (!data || data.length === 0) {
+            panel.innerHTML = '<div class="empty-state"><div class="icon">💰</div>No trades yet</div>';
+            return;
+        }
+        let html = `<table class="data-table"><thead><tr>
+            <th>Time</th><th>Symbol</th><th>Dir</th><th>Conf</th><th>Status</th><th>Mode</th>
+        </tr></thead><tbody>`;
+        for (const t of data) {
+            html += `<tr>
+                <td style="font-family:'JetBrains Mono',monospace;font-size:0.72rem">${shortTime(t.timestamp)}</td>
+                <td style="color:var(--text-primary);font-weight:500">${t.symbol}</td>
+                <td>${dirBadge(t.direction)}</td>
+                <td>${confBar(t.confidence)}</td>
+                <td>${statusBadge(t.status)}</td>
+                <td style="font-size:0.72rem;color:var(--text-muted)">${t.mode}</td>
+            </tr>`;
+        }
+        html += '</tbody></table>';
+        panel.innerHTML = html;
+    }
+
+    async function refreshBlocked() {
+        const data = await apiFetch('/api/blocked?limit=15');
+        const panel = document.getElementById('blocked-panel');
+        if (!data || data.length === 0) {
+            panel.innerHTML = '<div class="empty-state"><div class="icon">🛡️</div>No blocked trades</div>';
+            return;
+        }
+        let html = `<table class="data-table"><thead><tr>
+            <th>Time</th><th>Symbol</th><th>Dir</th><th>Reasons</th>
+        </tr></thead><tbody>`;
+        for (const t of data) {
+            const reasons = (t.block_reasons || []).join('; ');
+            html += `<tr>
+                <td style="font-family:'JetBrains Mono',monospace;font-size:0.72rem">${shortTime(t.timestamp)}</td>
+                <td style="color:var(--text-primary);font-weight:500">${t.symbol}</td>
+                <td>${dirBadge(t.direction)}</td>
+                <td style="color:var(--accent-rose);font-size:0.75rem;max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${reasons}">${reasons}</td>
+            </tr>`;
+        }
+        html += '</tbody></table>';
+        panel.innerHTML = html;
+    }
+
+    async function refreshLogs() {
+        const data = await apiFetch('/api/logs?limit=40');
+        const panel = document.getElementById('logs-panel');
+        if (!data || data.length === 0) {
+            panel.innerHTML = '<div class="empty-state"><div class="icon">📋</div>No log entries yet</div>';
+            return;
+        }
+        let html = '';
+        for (const e of data) {
+            const lvl = e.level.toLowerCase();
+            html += `<div class="log-entry">
+                <span class="log-time">${shortTime(e.timestamp)}</span>
+                <span class="log-level log-level-${lvl}">${e.level}</span>
+                <span class="log-source">${e.source}</span>
+                <span class="log-msg">${e.message}</span>
+            </div>`;
+        }
+        panel.innerHTML = html;
+    }
+
+    async function refreshAll() {
+        await Promise.all([
+            refreshStatus(),
+            refreshSignals(),
+            refreshPending(),
+            refreshTrades(),
+            refreshBlocked(),
+            refreshLogs(),
+        ]);
+    }
+
+    // ── Init ────────────────────────────────────────
+    refreshAll();
+    setInterval(refreshAll, 5000);
+</script>
+
+</body>
+</html>

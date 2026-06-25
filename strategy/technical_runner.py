@@ -1,0 +1,245 @@
+"""Core technical trading loop — importable without side effects.
+
+Contains run_once() and the trade decision logger.
+Used by both main.py (standalone CLI) and start_platform.py (platform mode).
+"""
+
+import csv
+from datetime import datetime, timezone
+from pathlib import Path
+
+from loguru import logger
+
+from core.portfolio import (
+    NegativeBalanceError,
+    PortfolioReconciliationError,
+    clip_quantity,
+)
+from indicators.technical import compute_all
+from strategy.llm_signal import build_market_snapshot
+
+TRADE_LOG = "records/trades.csv"
+
+# Current schema — includes the REAL fill data normalized by the executor.
+_CSV_FIELDS = [
+    "timestamp", "mode", "symbol", "side",
+    "quantity", "price",
+    "filled_qty", "avg_fill_price", "fee", "fee_currency",
+    "llm_confidence", "llm_reasoning",
+    "filter_passed", "filter_reasons",
+    "order_id",
+]
+
+# Pre-ledger schema. Recognized so we can refuse it with clear guidance rather
+# than silently appending mismatched rows.
+_LEGACY_CSV_FIELDS = [
+    "timestamp", "mode", "symbol", "side",
+    "quantity", "price",
+    "llm_confidence", "llm_reasoning",
+    "filter_passed", "filter_reasons",
+    "order_id",
+]
+
+
+class CsvSchemaError(RuntimeError):
+    """Raised when trades.csv has a missing or unrecognized header.
+
+    We refuse to guess a column layout: a wrong guess silently misaligns every
+    row downstream.
+    """
+
+
+def _validate_or_init_header(path: str) -> None:
+    """Ensure the trades.csv header is the current schema, or raise.
+
+    - absent/empty file → write the current header.
+    - current schema    → ok.
+    - known legacy       → raise with migration guidance.
+    - anything else      → raise (never guess a layout).
+    """
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+
+    if not p.exists() or p.stat().st_size == 0:
+        with open(p, "w", newline="", encoding="utf-8") as fh:
+            csv.DictWriter(fh, fieldnames=_CSV_FIELDS).writeheader()
+        return
+
+    with open(p, "r", newline="", encoding="utf-8") as fh:
+        first_line = fh.readline().rstrip("\r\n")
+    header = next(csv.reader([first_line])) if first_line else []
+
+    if header == _CSV_FIELDS:
+        return
+    if header == _LEGACY_CSV_FIELDS:
+        raise CsvSchemaError(
+            f"{path} uses the LEGACY trades.csv schema (no fill columns). "
+            f"Refusing to append new-schema rows — it would misalign every column. "
+            f"Run the migration (scripts/rebuild_portfolio.py) to seed the ledger, "
+            f"then rename or remove the old file so a fresh new-schema file is created."
+        )
+    raise CsvSchemaError(
+        f"{path} has an unrecognized header — neither the current schema nor the "
+        f"known legacy schema. Refusing to guess a layout (a wrong guess silently "
+        f"misaligns every row). Inspect and rename/remove the file. Found: {header}"
+    )
+
+
+def _append_decision(row: dict) -> None:
+    _validate_or_init_header(TRADE_LOG)
+    with open(TRADE_LOG, "a", newline="", encoding="utf-8") as fh:
+        csv.DictWriter(fh, fieldnames=_CSV_FIELDS, extrasaction="ignore").writerow(row)
+
+
+def _size_with_portfolio(side, price, risk, portfolio, fetcher, cfg):
+    """Size an order off the ledger's tracked balance and apply lot filters.
+
+    Returns (quantity, skip_reason). quantity == 0 with a reason means the tick
+    should be skipped (logged), never crashed.
+    """
+    side_u = side.upper()
+    if side_u == "SELL" and float(portfolio.btc) <= 0:
+        return 0.0, "no BTC position to sell"
+
+    # Notional is sized off the ledger's USDT (the anchored balance), not the
+    # exchange artifact. A SELL is additionally capped at the BTC actually held.
+    sized = risk.calculate_position_size(float(portfolio.usdt), price)
+    if side_u == "SELL":
+        sized = min(sized, float(portfolio.btc))
+
+    filters: dict = {}
+    try:
+        filters = fetcher.get_market_filters(cfg.symbol) or {}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"Market filters unavailable, skipping lot clip: {exc}")
+
+    clipped, reason = clip_quantity(sized, price, filters)
+    if reason:
+        return 0.0, reason
+    return float(clipped), ""
+
+
+def run_once(cfg, fetcher, llm, rule_filter, risk, executor, portfolio=None) -> None:
+    """Execute one full technical trading decision cycle.
+
+    When `portfolio` is provided, position sizing reads from the ledger and
+    `can_afford` gates the order; ledger-integrity errors propagate to the loop's
+    pause-and-alert handling. When it is None, the legacy sizing path is used.
+    """
+    logger.info(
+        f"── Tick ── {cfg.symbol} {cfg.timeframe} mode={cfg.trading_mode}"
+    )
+
+    # 1. Fetch market data
+    df = fetcher.fetch_ohlcv(cfg.symbol, cfg.timeframe, limit=cfg.candle_limit)
+
+    if cfg.trading_mode == "dry-run":
+        ticker: dict = {"last": float(df.iloc[-1]["close"]), "percentage": 0.0}
+    else:
+        try:
+            ticker = fetcher.fetch_ticker(cfg.symbol)
+        except Exception as exc:
+            logger.warning(f"Ticker fetch failed, using last close: {exc}")
+            ticker = {"last": float(df.iloc[-1]["close"]), "percentage": 0.0}
+
+    price = float(ticker.get("last", df.iloc[-1]["close"]))
+
+    # 2. Compute indicators
+    df = compute_all(df, cfg)
+
+    # 3. LLM advisory signal
+    snapshot = build_market_snapshot(df, ticker, cfg)
+    llm_result = llm.get_signal(snapshot)
+
+    # 4. Deterministic rule filter
+    filter_result = rule_filter.evaluate(df, llm_result["signal"])
+
+    # 5. Risk checks
+    trade_allowed = filter_result.allowed
+    block_reasons = list(filter_result.reasons)
+
+    if trade_allowed:
+        open_pos = executor.get_open_positions()
+        risk_ok, risk_reason = risk.can_trade(
+            daily_pnl_pct=0.0,  # TODO: derive from records/trades.csv
+            open_positions=open_pos,
+            side=llm_result["signal"],
+        )
+        if not risk_ok:
+            trade_allowed = False
+            block_reasons.append(risk_reason)
+
+    # 6. Place order (if allowed)
+    order_id = ""
+    quantity = 0.0
+    fill: dict = {}
+    side = llm_result["signal"]
+
+    if trade_allowed and side in {"BUY", "SELL"}:
+        try:
+            if portfolio is not None:
+                # Size off the ledger, clip to lot filters, gate on can_afford.
+                quantity, skip_reason = _size_with_portfolio(
+                    side, price, risk, portfolio, fetcher, cfg
+                )
+                if quantity <= 0:
+                    trade_allowed = False
+                    block_reasons.append(skip_reason)
+                    logger.info(f"Skipping {side}: {skip_reason}")
+                elif not portfolio.can_afford(side.lower(), quantity, price):
+                    trade_allowed = False
+                    msg = f"insufficient funds for {side} {quantity} @ {price}"
+                    block_reasons.append(msg)
+                    logger.info(f"Skipping tick: {msg}")
+                else:
+                    order = executor.place_order(
+                        cfg.symbol, side.lower(), quantity, ref_price=price
+                    )
+                    order_id = str(order.get("id", ""))
+                    fill = order.get("fill", {}) or {}
+            else:
+                # Legacy path (no ledger): size off the exchange/representative balance.
+                if cfg.trading_mode == "dry-run":
+                    free_usdt = 1_000.0
+                else:
+                    balance_data = fetcher.fetch_balance()
+                    usdt_entry = balance_data.get("USDT") or {}
+                    free_usdt = float(usdt_entry.get("free", 0.0))
+                quantity = risk.calculate_position_size(free_usdt, price)
+                if quantity > 0:
+                    order = executor.place_order(cfg.symbol, side.lower(), quantity)
+                    order_id = str(order.get("id", ""))
+        except (NegativeBalanceError, PortfolioReconciliationError):
+            # Ledger-integrity failure — never downgrade to a skipped tick.
+            # Propagate to the loop's pause-and-alert handling.
+            raise
+        except Exception as exc:
+            logger.error(f"Order placement error: {exc}")
+            block_reasons.append(f"order error: {exc}")
+    else:
+        logger.info(
+            f"No trade | signal={side} | "
+            f"{'PASS' if filter_result.allowed else 'BLOCKED'} | "
+            f"{'; '.join(block_reasons) or 'n/a'}"
+        )
+
+    # 7. Log every decision (with the real fill data when an order was placed)
+    _append_decision(
+        {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "mode": cfg.trading_mode,
+            "symbol": cfg.symbol,
+            "side": side,
+            "quantity": quantity,
+            "price": price,
+            "filled_qty": fill.get("filled_qty", ""),
+            "avg_fill_price": fill.get("avg_fill_price", ""),
+            "fee": fill.get("fee", ""),
+            "fee_currency": fill.get("fee_currency", ""),
+            "llm_confidence": llm_result["confidence"],
+            "llm_reasoning": llm_result["reasoning"],
+            "filter_passed": trade_allowed,
+            "filter_reasons": "; ".join(block_reasons),
+            "order_id": order_id,
+        }
+    )
