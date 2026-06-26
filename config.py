@@ -126,15 +126,32 @@ class Config:
             raise ValueError(
                 f"TIMEFRAME must be one of {VALID_TIMEFRAMES}, got: {self.timeframe!r}"
             )
+        # Credential requirements by mode (deliberate policy):
+        #   dry-run : NO credentials required at all. Uses public testnet candles
+        #             and never places orders; the LLM call is skipped when no
+        #             DASHSCOPE_API_KEY is set (defaults to HOLD). A fresh clone
+        #             with an empty .env can run `main.py --once` end to end.
+        #   paper   : DASHSCOPE_API_KEY required (the LLM signal is the strategy
+        #             being validated). Binance keys NOT required — paper uses
+        #             public candles/ticker and simulates fills locally.
+        #   testnet : DASHSCOPE_API_KEY required AND Binance keys required, since
+        #             it fetches the private balance and places real testnet orders.
         if self.trading_mode == "testnet" and not (self.api_key and self.secret):
             raise ValueError(
                 "BINANCE_TESTNET_API_KEY and BINANCE_TESTNET_SECRET are required "
-                "for testnet mode."
+                "for testnet mode. Use TRADING_MODE=dry-run to run without any "
+                "credentials."
             )
-        if self.tech_bot_enabled and not self.dashscope_api_key:
+        if (
+            self.tech_bot_enabled
+            and self.trading_mode in {"paper", "testnet"}
+            and not self.dashscope_api_key
+        ):
             raise ValueError(
-                "DASHSCOPE_API_KEY is required when TECH_BOT_ENABLED=true. "
-                "Set it in .env, or set TECH_BOT_ENABLED=false to run news-only."
+                f"DASHSCOPE_API_KEY is required for the technical bot in "
+                f"{self.trading_mode!r} mode. Set it in .env, switch to "
+                f"TRADING_MODE=dry-run to run without credentials, or set "
+                f"TECH_BOT_ENABLED=false to run news-only."
             )
         if not (0 < self.risk_pct <= 0.10):
             raise ValueError(

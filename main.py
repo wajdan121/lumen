@@ -121,7 +121,13 @@ def main() -> None:
     if args.timeframe:
         os.environ["TIMEFRAME"] = args.timeframe
 
-    cfg = load_config()
+    try:
+        cfg = load_config()
+    except ValueError as exc:
+        # Missing/invalid config (e.g. a key genuinely required for paper/testnet)
+        # is a clean, expected failure — a clear message and exit, not a traceback.
+        logger.error(f"Configuration error: {exc}")
+        sys.exit(1)
     logger.info(cfg)
 
     fetcher = BinanceDataFetcher(cfg.api_key, cfg.secret)
@@ -139,18 +145,21 @@ def main() -> None:
     portfolio.base_ccy, portfolio.quote_ccy = base, quote
     executor = OrderExecutor(cfg, fetcher, portfolio=portfolio)
 
-    # Startup reconcile (testnet only). Refuse to start on drift — a mismatch
+    # Startup reconcile — testnet only. Refuse to start on drift — a mismatch
     # means the ledger does not mirror the real account and trading would be wrong.
-    try:
-        df0 = fetcher.fetch_ohlcv(cfg.symbol, cfg.timeframe, limit=1)
-        _reconcile(portfolio, fetcher, cfg, float(df0.iloc[-1]["close"]))
-    except PortfolioReconciliationError as exc:
-        logger.error(f"Startup reconciliation failed — refusing to start: {exc}")
-        logger.error(
-            "Set START_USDT/START_BTC to your actual testnet balance, "
-            "or delete the state file to re-seed."
-        )
-        sys.exit(1)
+    # dry-run/paper skip this entirely (no authoritative exchange balance, and no
+    # need to touch the network at startup).
+    if cfg.trading_mode == "testnet":
+        try:
+            df0 = fetcher.fetch_ohlcv(cfg.symbol, cfg.timeframe, limit=1)
+            _reconcile(portfolio, fetcher, cfg, float(df0.iloc[-1]["close"]))
+        except PortfolioReconciliationError as exc:
+            logger.error(f"Startup reconciliation failed — refusing to start: {exc}")
+            logger.error(
+                "Set START_USDT/START_BTC to your actual testnet balance, "
+                "or delete the state file to re-seed."
+            )
+            sys.exit(1)
 
     if args.once:
         run_once(cfg, fetcher, llm, rule_filter, risk, executor, portfolio=portfolio)

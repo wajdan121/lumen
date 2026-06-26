@@ -40,12 +40,19 @@ class LLMSignalGenerator:
     """Calls the Alibaba Cloud Model Studio API to get a trading signal suggestion."""
 
     def __init__(self, config) -> None:
-        self._client = openai.OpenAI(
-            api_key=os.getenv("DASHSCOPE_API_KEY", ""),
-            base_url=_DASHSCOPE_BASE_URL,
+        self._api_key = os.getenv("DASHSCOPE_API_KEY", "")
+        # No key → no client. get_signal() then short-circuits to HOLD without
+        # any network call, so dry-run runs end to end with an empty .env.
+        self._client = (
+            openai.OpenAI(api_key=self._api_key, base_url=_DASHSCOPE_BASE_URL)
+            if self._api_key
+            else None
         )
         self._model = config.llm_model
-        logger.info(f"LLMSignalGenerator initialised (model={self._model})")
+        logger.info(
+            f"LLMSignalGenerator initialised (model={self._model}, "
+            f"llm={'on' if self._client else 'off — no DASHSCOPE_API_KEY'})"
+        )
 
     def get_signal(self, market_snapshot: dict) -> dict:
         """
@@ -56,6 +63,13 @@ class LLMSignalGenerator:
 
         On any error, returns HOLD so the safety filter always sees a safe default.
         """
+        if self._client is None:
+            logger.info("DASHSCOPE_API_KEY not set — skipping LLM call, defaulting to HOLD")
+            return {
+                "signal": "HOLD",
+                "reasoning": "DASHSCOPE_API_KEY not set — no LLM suggestion",
+                "confidence": 0.0,
+            }
         try:
             response = self._client.chat.completions.create(
                 model=self._model,
