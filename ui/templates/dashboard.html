@@ -606,6 +606,18 @@
             <div class="stat-label">Blocked</div>
             <div class="stat-value" id="stat-blocked">0</div>
         </div>
+        <div class="stat-card">
+            <div class="stat-label">💼 Equity (USDT)</div>
+            <div class="stat-value" id="stat-equity">—</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Day PnL</div>
+            <div class="stat-value" id="stat-day-pnl">—</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Cash · Position</div>
+            <div class="stat-value" id="stat-balances" style="font-size:0.9rem">—</div>
+        </div>
     </section>
 
     <!-- Signals + Pending -->
@@ -628,6 +640,19 @@
             </div>
             <div class="panel-body" id="pending-panel">
                 <div class="empty-state"><div class="icon">✅</div>No pending trades</div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Technical Bot Decisions -->
+    <section>
+        <div class="panel">
+            <div class="panel-header">
+                <div class="panel-title">🤖 Technical Bot Decisions</div>
+                <div class="refresh-indicator"><span class="refresh-dot"></span> Live</div>
+            </div>
+            <div class="panel-body" id="tech-signals-panel" style="max-height: 280px;">
+                <div class="empty-state"><div class="icon">🤖</div>No decisions yet</div>
             </div>
         </div>
     </section>
@@ -905,10 +930,53 @@
         panel.innerHTML = html;
     }
 
+    async function refreshPortfolio() {
+        const data = await apiFetch('/api/portfolio');
+        const eqEl = document.getElementById('stat-equity');
+        const pnlEl = document.getElementById('stat-day-pnl');
+        const balEl = document.getElementById('stat-balances');
+        if (!data || !data.available) {
+            eqEl.textContent = '—';
+            pnlEl.textContent = '—';
+            balEl.textContent = '—';
+            return;
+        }
+        eqEl.textContent = data.equity.toLocaleString(undefined, { maximumFractionDigits: 2 });
+        const pnl = data.daily_pnl_pct ?? 0;
+        const pct = (pnl * 100).toFixed(2);
+        const color = pnl >= 0 ? 'var(--accent-emerald)' : 'var(--accent-rose)';
+        pnlEl.innerHTML = `<span style="color:${color}" title="Updated ${shortTime(data.updated_at)}">${pnl >= 0 ? '▲' : '▼'} ${pct}%</span>`;
+        balEl.innerHTML = `$${data.usdt.toFixed(2)}<br><span style="font-size:0.78rem;color:var(--text-secondary)">₿ ${data.btc.toFixed(6)}</span>`;
+    }
+
+    async function refreshTechSignals() {
+        const data = await apiFetch('/api/tech-signals?limit=15');
+        const panel = document.getElementById('tech-signals-panel');
+        if (!data || data.length === 0) {
+            panel.innerHTML = '<div class="empty-state"><div class="icon">🤖</div>No decisions yet</div>';
+            return;
+        }
+        let html = `<table class="data-table"><thead><tr>
+            <th>Time</th><th>Dir</th><th>Confidence</th><th>Reasoning</th>
+        </tr></thead><tbody>`;
+        for (const s of data) {
+            html += `<tr>
+                <td style="font-size:0.72rem">${shortTime(s.timestamp)}</td>
+                <td>${dirBadge(s.signal)}</td>
+                <td>${confBar(s.confidence)}</td>
+                <td style="max-width:380px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${s.reasoning}">${s.reasoning}</td>
+            </tr>`;
+        }
+        html += '</tbody></table>';
+        panel.innerHTML = html;
+    }
+
     async function refreshAll() {
         await Promise.all([
             refreshStatus(),
+            refreshPortfolio(),
             refreshSignals(),
+            refreshTechSignals(),
             refreshPending(),
             refreshTrades(),
             refreshBlocked(),

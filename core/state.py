@@ -74,6 +74,9 @@ class PlatformState:
         self._trades_today: int = 0
         self._trades_today_date: str = ""
 
+        # Portfolio snapshot for the UI (floats only — JSON-safe)
+        self._portfolio_snapshot: dict = {}
+
     # ── Agent status ─────────────────────────────────────────────────
 
     @property
@@ -160,6 +163,23 @@ class PlatformState:
                 self._trades_today = 0
                 self._trades_today_date = today
             return self._trades_today
+
+    # ── Portfolio snapshot (for the UI) ──────────────────────────────
+
+    def set_portfolio_snapshot(self, snapshot: dict) -> None:
+        """Store a JSON-safe copy of the ledger snapshot, stamped updated_at.
+
+        Callers convert Decimals to floats BEFORE calling — the UI serializes
+        this dict directly.
+        """
+        with self._lock:
+            snap = dict(snapshot)
+            snap["updated_at"] = datetime.now(timezone.utc).isoformat()
+            self._portfolio_snapshot = snap
+
+    def get_portfolio_snapshot(self) -> dict:
+        with self._lock:
+            return dict(self._portfolio_snapshot)
 
     # ── Pending confirmations ────────────────────────────────────────
 

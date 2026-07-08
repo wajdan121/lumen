@@ -14,6 +14,7 @@ from config import load_config
 from core.bootstrap import build_portfolio, reconcile_with_exchange
 from core.portfolio import NegativeBalanceError, PortfolioReconciliationError
 from core.state import AgentStatus, PlatformState
+from models.signals import Direction, TradeRecord, TradeStatus, TradingSignal
 from data.fetcher import BinanceDataFetcher
 from execution.trader import OrderExecutor
 from providers.openai_compatible import OpenAICompatibleProvider
@@ -86,6 +87,37 @@ def _run_technical_bot(config, fetcher, executor, risk, portfolio, telegram) -> 
         except Exception as exc:
             logger.warning(f"Startup reconcile fetch failed (continuing): {exc}")
 
+    def _on_decision(decision: dict) -> None:
+        """Feed each tick's decision to the dashboard (PlatformState)."""
+        state.add_signal(TradingSignal(
+            signal=Direction(decision["side"]),
+            confidence=float(decision.get("llm_confidence") or 0.0),
+            reasoning=str(decision.get("llm_reasoning") or ""),
+            source="technical_bot",
+        ))
+        if decision.get("order_id"):
+            state.add_trade(TradeRecord(
+                id=str(decision["order_id"]),
+                source="technical_bot",
+                symbol=config.symbol,
+                direction=Direction(decision["side"]),
+                quantity=float(decision.get("quantity") or 0.0),
+                price=float(decision.get("price") or 0.0),
+                confidence=float(decision.get("llm_confidence") or 0.0),
+                reasoning=str(decision.get("llm_reasoning") or ""),
+                status=TradeStatus.EXECUTED,
+                order_id=str(decision["order_id"]),
+                mode=config.trading_mode,
+            ))
+        snap = portfolio.snapshot(decision["price"])
+        state.set_portfolio_snapshot({
+            "available": True,
+            "usdt": float(snap["usdt"]),
+            "btc": float(snap["btc"]),
+            "equity": float(snap["equity"]),
+            "daily_pnl_pct": portfolio.daily_pnl_pct(decision["price"]),
+        })
+
     state.technical_bot_status = AgentStatus.RUNNING
     state.add_log("INFO", "tech_bot", "Technical bot started")
     logger.info("Technical bot loop started.")
@@ -98,7 +130,7 @@ def _run_technical_bot(config, fetcher, executor, risk, portfolio, telegram) -> 
                 continue
 
             run_once(config, fetcher, llm, rule_filter, risk, executor,
-                     portfolio=portfolio)
+                     portfolio=portfolio, on_decision=_on_decision)
             tick += 1
             if (
                 config.trading_mode == "testnet"

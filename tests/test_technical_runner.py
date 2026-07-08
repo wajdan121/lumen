@@ -361,3 +361,57 @@ def test_exit_sell_settles_in_ledger_and_cannot_oversell(tmp_path, monkeypatch):
     assert p.entry_price is None                   # position closed → cleared
     assert "dry-" in Portfolio.load(tmp_path / "p.json")._applied.copy().pop()
 
+
+# ── on_decision callback (feeds the dashboard) ────────────────────────────
+
+def test_on_decision_invoked_with_expected_keys(tmp_path, monkeypatch):
+    monkeypatch.setattr(tr, "TRADE_LOG", str(tmp_path / "trades.csv"))
+    cfg = load_config()
+    fetcher = _RunFetcher(_make_df())
+    ex = _RecordingExecutor()
+    p = Portfolio(usdt="100000", btc="0", state_file=tmp_path / "p.json")
+
+    decisions = []
+    run_once(cfg, fetcher, _StubLLM("BUY"), _StubRuleFilter(), _risk(), ex,
+             portfolio=p, on_decision=decisions.append)
+
+    assert len(decisions) == 1
+    d = decisions[0]
+    for key in ("timestamp", "side", "price", "quantity", "llm_confidence",
+                "llm_reasoning", "filter_passed", "block_reasons",
+                "order_id", "fill"):
+        assert key in d, f"missing {key}"
+    assert d["side"] == "BUY"
+    assert d["order_id"] == "t1"
+
+
+def test_on_decision_raising_callback_never_fails_tick(tmp_path, monkeypatch):
+    monkeypatch.setattr(tr, "TRADE_LOG", str(tmp_path / "trades.csv"))
+    cfg = load_config()
+    fetcher = _RunFetcher(_make_df())
+    ex = _RecordingExecutor()
+    p = Portfolio(usdt="100000", btc="0", state_file=tmp_path / "p.json")
+
+    def _boom(decision):
+        raise RuntimeError("dashboard down")
+
+    # Must not raise — observability never fails the tick.
+    run_once(cfg, fetcher, _StubLLM("BUY"), _StubRuleFilter(), _risk(), ex,
+             portfolio=p, on_decision=_boom)
+    assert len(ex.orders) == 1                     # trade still happened
+
+
+def test_on_decision_fires_on_exit_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(tr, "TRADE_LOG", str(tmp_path / "trades.csv"))
+    cfg = load_config()
+    fetcher = _RunFetcher(_make_df())
+    ex = _RecordingExecutor()
+    p = _held_portfolio(tmp_path, entry="60000")   # stop-loss trips
+
+    decisions = []
+    run_once(cfg, fetcher, _ExplodingLLM(), _StubRuleFilter(), _risk(), ex,
+             portfolio=p, on_decision=decisions.append)
+
+    assert len(decisions) == 1
+    assert decisions[0]["side"] == "SELL"
+    assert decisions[0]["block_reasons"][0].startswith("stop-loss:")

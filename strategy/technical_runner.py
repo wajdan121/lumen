@@ -119,6 +119,20 @@ def _size_with_portfolio(side, price, risk, portfolio, fetcher, cfg):
     return float(clipped), ""
 
 
+def _notify_decision(on_decision, decision: dict) -> None:
+    """Invoke the optional per-tick decision callback.
+
+    A callback failure must never fail the tick — the trade already happened
+    and is logged to CSV; the callback is observability only.
+    """
+    if on_decision is None:
+        return
+    try:
+        on_decision(decision)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"on_decision callback failed (ignored): {exc}")
+
+
 def _check_exit(cfg, portfolio, price):
     """Deterministic SL/TP check against the position's average entry price.
 
@@ -145,12 +159,18 @@ def _check_exit(cfg, portfolio, price):
     return None
 
 
-def run_once(cfg, fetcher, llm, rule_filter, risk, executor, portfolio=None) -> None:
+def run_once(cfg, fetcher, llm, rule_filter, risk, executor, portfolio=None,
+             on_decision=None) -> None:
     """Execute one full technical trading decision cycle.
 
     When `portfolio` is provided, position sizing reads from the ledger and
     `can_afford` gates the order; ledger-integrity errors propagate to the loop's
     pause-and-alert handling. When it is None, the legacy sizing path is used.
+
+    `on_decision`, when provided, is called once per tick with a dict of the
+    decision (timestamp, side, price, quantity, llm fields, filter outcome,
+    order_id, fill). Used by the platform to feed the dashboard; the standalone
+    bot passes nothing. Callback failures never fail the tick.
 
     Deterministic SL/TP exits preempt the LLM: if the held position has moved
     beyond STOP_LOSS_PCT / TAKE_PROFIT_PCT from its average entry, the full
@@ -224,6 +244,18 @@ def run_once(cfg, fetcher, llm, rule_filter, risk, executor, portfolio=None) -> 
                     "order_id": str(order.get("id", "")),
                 }
             )
+            _notify_decision(on_decision, {
+                "timestamp": exit_ts,
+                "side": "SELL",
+                "price": price,
+                "quantity": qty,
+                "llm_confidence": 1.0,
+                "llm_reasoning": "deterministic exit — LLM not consulted",
+                "filter_passed": True,
+                "block_reasons": [exit_note],
+                "order_id": str(order.get("id", "")),
+                "fill": fill,
+            })
             return
 
     # 2. Compute indicators
@@ -333,3 +365,15 @@ def run_once(cfg, fetcher, llm, rule_filter, risk, executor, portfolio=None) -> 
             "order_id": order_id,
         }
     )
+    _notify_decision(on_decision, {
+        "timestamp": decision_ts,
+        "side": side,
+        "price": price,
+        "quantity": quantity,
+        "llm_confidence": llm_result["confidence"],
+        "llm_reasoning": llm_result["reasoning"],
+        "filter_passed": trade_allowed,
+        "block_reasons": list(block_reasons),
+        "order_id": order_id,
+        "fill": fill,
+    })

@@ -79,6 +79,35 @@ async def api_status():
     return _state.get_dashboard_summary()
 
 
+@app.get("/api/portfolio")
+async def api_portfolio():
+    """Ledger snapshot (cash / position / equity / daily PnL).
+
+    Returns 200 with {"available": false} until the first tick populates it —
+    simpler for the 5s poller than a 503 (503s are for control endpoints).
+    """
+    snap = _state.get_portfolio_snapshot()
+    if not snap:
+        return {"available": False}
+    return snap
+
+
+@app.get("/api/tech-signals")
+async def api_tech_signals(limit: int = 20):
+    """Technical bot per-tick decisions (kept separate from news /api/signals)."""
+    signals = _state.get_recent_signals(limit)
+    return [
+        {
+            "timestamp": s.timestamp.isoformat(),
+            "signal": s.signal.value,
+            "confidence": s.confidence,
+            "reasoning": s.reasoning,
+            "source": s.source,
+        }
+        for s in signals
+    ]
+
+
 @app.get("/api/signals")
 async def api_signals(limit: int = 20):
     signals = _state.get_news_signals(limit)

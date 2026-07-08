@@ -344,6 +344,21 @@ class NewsTradePipeline:
 
         self._state.add_trade(trade)
         self._state.increment_trades_today()
+
+        # Refresh the dashboard's portfolio snapshot after the fill.
+        if self._portfolio is not None and asset_price > 0:
+            try:
+                snap = self._portfolio.snapshot(asset_price)
+                self._state.set_portfolio_snapshot({
+                    "available": True,
+                    "usdt": float(snap["usdt"]),
+                    "btc": float(snap["btc"]),
+                    "equity": float(snap["equity"]),
+                    "daily_pnl_pct": self._portfolio.daily_pnl_pct(asset_price),
+                })
+            except Exception as exc:
+                logger.warning(f"Portfolio snapshot refresh failed: {exc}")
+
         self._state.add_log(
             "INFO", "trade_pipeline",
             f"EXECUTED {signal.direction.value} {signal.asset} — "
