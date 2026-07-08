@@ -11,10 +11,11 @@ dist/
 build/
 .pytest_cache/
 
-# Records (logs + trade CSVs + portfolio ledger state)
+# Records (logs + trade CSVs + portfolio ledger state + renamed backups)
 records/*.log
 records/*.csv
 records/*.json
+records/*.bak
 records/portfolio.json
 
 # IDE
