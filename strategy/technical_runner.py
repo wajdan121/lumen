@@ -119,12 +119,44 @@ def _size_with_portfolio(side, price, risk, portfolio, fetcher, cfg):
     return float(clipped), ""
 
 
+def _check_exit(cfg, portfolio, price):
+    """Deterministic SL/TP check against the position's average entry price.
+
+    Returns "stop-loss" / "take-profit" / None. getattr-with-0 keeps
+    portfolio-like and cfg-like test stubs valid (0 = disabled).
+    """
+    if portfolio is None:
+        return None
+    sl = float(getattr(cfg, "stop_loss_pct", 0.0) or 0.0)
+    tp = float(getattr(cfg, "take_profit_pct", 0.0) or 0.0)
+    if sl <= 0 and tp <= 0:
+        return None
+    btc = getattr(portfolio, "btc", None)
+    entry = getattr(portfolio, "entry_price", None)
+    if btc is None or float(btc) <= 0 or entry is None:
+        return None
+    entry_f = float(entry)
+    if entry_f <= 0:
+        return None
+    if sl > 0 and price <= entry_f * (1 - sl):
+        return "stop-loss"
+    if tp > 0 and price >= entry_f * (1 + tp):
+        return "take-profit"
+    return None
+
+
 def run_once(cfg, fetcher, llm, rule_filter, risk, executor, portfolio=None) -> None:
     """Execute one full technical trading decision cycle.
 
     When `portfolio` is provided, position sizing reads from the ledger and
     `can_afford` gates the order; ledger-integrity errors propagate to the loop's
     pause-and-alert handling. When it is None, the legacy sizing path is used.
+
+    Deterministic SL/TP exits preempt the LLM: if the held position has moved
+    beyond STOP_LOSS_PCT / TAKE_PROFIT_PCT from its average entry, the full
+    position is sold immediately — bypassing the LLM, the rule filter, and
+    risk.can_trade (a risk-REDUCING exit must not be blocked by the daily-loss
+    limit it may itself have triggered). One action per tick.
     """
     logger.info(
         f"── Tick ── {cfg.symbol} {cfg.timeframe} mode={cfg.trading_mode}"
@@ -143,6 +175,56 @@ def run_once(cfg, fetcher, llm, rule_filter, risk, executor, portfolio=None) -> 
             ticker = {"last": float(df.iloc[-1]["close"]), "percentage": 0.0}
 
     price = float(ticker.get("last", df.iloc[-1]["close"]))
+
+    # 1b. Deterministic exit check — BEFORE the LLM. Ledger errors from the
+    # exit order propagate to the loop's pause-and-alert handling; transient
+    # order errors propagate too and the still-tripped exit retries next tick.
+    exit_reason = _check_exit(cfg, portfolio, price)
+    if exit_reason is not None:
+        entry_before = portfolio.entry_price  # capture — the fill clears it
+        filters: dict = {}
+        try:
+            filters = fetcher.get_market_filters(cfg.symbol) or {}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Market filters unavailable for exit clip: {exc}")
+        clipped, clip_reason = clip_quantity(portfolio.btc, price, filters)
+        if clip_reason:
+            logger.warning(
+                f"{exit_reason} tripped but position not sellable "
+                f"({clip_reason}) — falling through to normal flow"
+            )
+        else:
+            qty = float(clipped)
+            logger.info(
+                f"EXIT {exit_reason}: SELL {qty} @ ~{price} "
+                f"(entry {entry_before})"
+            )
+            order = executor.place_order(
+                cfg.symbol, "sell", qty, ref_price=price
+            )
+            fill = order.get("fill", {}) or {}
+            exit_ts = datetime.now(timezone.utc).isoformat()
+            exit_note = f"{exit_reason}: entry {entry_before}, price {price}"
+            _append_decision(
+                {
+                    "timestamp": exit_ts,
+                    "mode": cfg.trading_mode,
+                    "symbol": cfg.symbol,
+                    "side": "SELL",
+                    "quantity": qty,
+                    "price": price,
+                    "filled_qty": fill.get("filled_qty", ""),
+                    "avg_fill_price": fill.get("avg_fill_price", ""),
+                    "fee": fill.get("fee", ""),
+                    "fee_currency": fill.get("fee_currency", ""),
+                    "llm_confidence": 1.0,
+                    "llm_reasoning": "deterministic exit — LLM not consulted",
+                    "filter_passed": True,
+                    "filter_reasons": exit_note,
+                    "order_id": str(order.get("id", "")),
+                }
+            )
+            return
 
     # 2. Compute indicators
     df = compute_all(df, cfg)
@@ -231,9 +313,10 @@ def run_once(cfg, fetcher, llm, rule_filter, risk, executor, portfolio=None) -> 
         )
 
     # 7. Log every decision (with the real fill data when an order was placed)
+    decision_ts = datetime.now(timezone.utc).isoformat()
     _append_decision(
         {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": decision_ts,
             "mode": cfg.trading_mode,
             "symbol": cfg.symbol,
             "side": side,

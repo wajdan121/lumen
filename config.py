@@ -100,6 +100,13 @@ class Config:
     max_positions: int = field(
         default_factory=lambda: int(os.getenv("MAX_POSITIONS", "1"))
     )
+    # Deterministic position exits (checked before the LLM each tick; 0 disables)
+    stop_loss_pct: float = field(
+        default_factory=lambda: float(os.getenv("STOP_LOSS_PCT", "0.05"))
+    )
+    take_profit_pct: float = field(
+        default_factory=lambda: float(os.getenv("TAKE_PROFIT_PCT", "0.10"))
+    )
 
     # ── Indicators (fixed — not tuned per-run) ────────────────────────────
     rsi_period: int = 14
@@ -164,6 +171,14 @@ class Config:
         if self.reconcile_every_n_ticks < 1:
             raise ValueError(
                 f"RECONCILE_EVERY_N_TICKS must be >= 1, got: {self.reconcile_every_n_ticks}"
+            )
+        if not (0 <= self.stop_loss_pct < 1):
+            raise ValueError(
+                f"STOP_LOSS_PCT must be in [0, 1) (0 disables), got: {self.stop_loss_pct}"
+            )
+        if self.take_profit_pct < 0:
+            raise ValueError(
+                f"TAKE_PROFIT_PCT must be >= 0 (0 disables), got: {self.take_profit_pct}"
             )
         # Hard safety: refuse anything that looks like a mainnet key
         if "mainnet" in (self.api_key + self.secret).lower():

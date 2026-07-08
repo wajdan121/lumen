@@ -154,6 +154,7 @@ class Portfolio:
         quote_ccy: str = "USDT",
         day_start_equity: Optional[Number] = None,
         day_start_date: str = "",
+        entry_price: Optional[Number] = None,
     ) -> None:
         self._lock = threading.RLock()
         self.base_ccy = base_ccy.upper()
@@ -170,6 +171,11 @@ class Portfolio:
             _d(day_start_equity) if day_start_equity is not None else None
         )
         self.day_start_date: str = day_start_date or ""
+        # Average entry price of the open position (None when flat) — drives
+        # the deterministic SL/TP exit check. Maintained by apply_fill.
+        self.entry_price: Optional[Decimal] = (
+            _d(entry_price) if entry_price is not None else None
+        )
 
     # ── Mutation (the ONLY balance-changing path) ─────────────────────────
 
@@ -288,8 +294,26 @@ class Portfolio:
                     f"usdt={new_usdt}, btc={new_btc}"
                 )
 
+            # Position entry tracking (drives the SL/TP exit check).
+            # BUY: set on first entry, weighted-average when adding. SELL:
+            # entry unchanged (realizing, not re-pricing). Position → 0 clears.
+            new_entry = self.entry_price
+            if side_l == "buy" and q > 0:
+                if self.btc <= 0 or self.entry_price is None:
+                    if self.btc > 0 and self.entry_price is None:
+                        logger.info(
+                            f"Fill {oid}: pre-existing position {self.btc} had no "
+                            f"recorded entry — entry price starts at this fill ({px})"
+                        )
+                    new_entry = px
+                else:
+                    new_entry = (self.btc * self.entry_price + q * px) / (self.btc + q)
+            if new_btc <= 0:
+                new_entry = None
+
             self.usdt = new_usdt
             self.btc = new_btc
+            self.entry_price = new_entry
             self._applied.add(oid)
             logger.info(
                 f"Applied fill {oid}: {side_l} {q} @ {px} (fees {fee_legs}) → "
@@ -382,6 +406,9 @@ class Portfolio:
                     else None
                 ),
                 "day_start_date": self.day_start_date,
+                "entry_price": (
+                    str(self.entry_price) if self.entry_price is not None else None
+                ),
             }
             fd, tmp = tempfile.mkstemp(
                 dir=str(path.parent), prefix=".portfolio.", suffix=".tmp"
@@ -414,6 +441,7 @@ class Portfolio:
             applied_order_ids=data.get("applied_order_ids", []),
             day_start_equity=data.get("day_start_equity"),
             day_start_date=data.get("day_start_date", ""),
+            entry_price=data.get("entry_price"),
         )
 
     @classmethod

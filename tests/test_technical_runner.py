@@ -248,3 +248,116 @@ def test_run_once_passes_ledger_daily_pnl_to_risk(tmp_path, monkeypatch):
     # ledger-derived equity PnL, not the old hardcoded 0.0.
     assert risk.daily_pnl_seen == pytest.approx(-0.5)
 
+
+# ── Deterministic SL/TP exits (preempt the LLM) ───────────────────────────
+# _make_df()'s last close (= decision price) is 51000.
+
+class _ExplodingLLM:
+    """Fails the test if the LLM is consulted on a deterministic exit."""
+
+    def get_signal(self, snapshot):
+        raise AssertionError("LLM must not be consulted on a deterministic exit")
+
+
+def _held_portfolio(tmp_path, entry, btc="0.01", usdt="1000"):
+    return Portfolio(
+        usdt=usdt, btc=btc, entry_price=entry, state_file=tmp_path / "p.json"
+    )
+
+
+def test_stop_loss_exit_fires_before_llm(tmp_path, monkeypatch):
+    monkeypatch.setattr(tr, "TRADE_LOG", str(tmp_path / "trades.csv"))
+    cfg = load_config()  # defaults: SL 5%, TP 10%
+    fetcher = _RunFetcher(_make_df())
+    ex = _RecordingExecutor()
+    p = _held_portfolio(tmp_path, entry="60000")  # 51000 <= 60000*0.95 → SL
+
+    run_once(cfg, fetcher, _ExplodingLLM(), _StubRuleFilter(), _risk(), ex, portfolio=p)
+
+    assert len(ex.orders) == 1
+    symbol, side, qty, ref_price = ex.orders[0]
+    assert side == "sell"
+    assert Decimal(str(qty)) == Decimal("0.01")   # full held position
+    assert ref_price == pytest.approx(51000.0)
+    with open(tr.TRADE_LOG, newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    assert rows[-1]["filter_reasons"].startswith("stop-loss:")
+    assert rows[-1]["llm_reasoning"] == "deterministic exit — LLM not consulted"
+    assert rows[-1]["filter_passed"] == "True"
+
+
+def test_take_profit_exit_fires(tmp_path, monkeypatch):
+    monkeypatch.setattr(tr, "TRADE_LOG", str(tmp_path / "trades.csv"))
+    cfg = load_config()
+    fetcher = _RunFetcher(_make_df())
+    ex = _RecordingExecutor()
+    p = _held_portfolio(tmp_path, entry="40000")  # 51000 >= 40000*1.10 → TP
+
+    run_once(cfg, fetcher, _ExplodingLLM(), _StubRuleFilter(), _risk(), ex, portfolio=p)
+
+    assert len(ex.orders) == 1
+    with open(tr.TRADE_LOG, newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    assert rows[-1]["filter_reasons"].startswith("take-profit:")
+
+
+def test_exits_disabled_never_fire(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOP_LOSS_PCT", "0")
+    monkeypatch.setenv("TAKE_PROFIT_PCT", "0")
+    monkeypatch.setattr(tr, "TRADE_LOG", str(tmp_path / "trades.csv"))
+    cfg = load_config()
+    fetcher = _RunFetcher(_make_df())
+    ex = _RecordingExecutor()
+    p = _held_portfolio(tmp_path, entry="60000")  # would trip SL if enabled
+
+    # HOLD signal → normal flow, no order; proves the LLM WAS consulted.
+    run_once(cfg, fetcher, _StubLLM("HOLD"), _StubRuleFilter(), _risk(), ex, portfolio=p)
+    assert ex.orders == []
+
+
+def test_no_entry_price_skips_exit_check(tmp_path, monkeypatch):
+    monkeypatch.setattr(tr, "TRADE_LOG", str(tmp_path / "trades.csv"))
+    cfg = load_config()
+    fetcher = _RunFetcher(_make_df())
+    ex = _RecordingExecutor()
+    p = _held_portfolio(tmp_path, entry=None)     # pre-existing untracked position
+
+    run_once(cfg, fetcher, _StubLLM("HOLD"), _StubRuleFilter(), _risk(), ex, portfolio=p)
+    assert ex.orders == []                         # normal flow, no exit fired
+
+
+def test_dust_position_falls_through_to_normal_flow(tmp_path, monkeypatch):
+    monkeypatch.setattr(tr, "TRADE_LOG", str(tmp_path / "trades.csv"))
+    cfg = load_config()
+    # Position below the exchange's min lot → exit clipped to zero → fall through.
+    fetcher = _RunFetcher(_make_df(), filters={"amount_min": "0.001"})
+    ex = _RecordingExecutor()
+    p = _held_portfolio(tmp_path, entry="60000", btc="0.0001")
+
+    run_once(cfg, fetcher, _StubLLM("HOLD"), _StubRuleFilter(), _risk(), ex, portfolio=p)
+    assert ex.orders == []                         # no exit SELL was placed
+
+
+def test_exit_sell_settles_in_ledger_and_cannot_oversell(tmp_path, monkeypatch):
+    """End-to-end: exit SELL → real OrderExecutor → real Portfolio.apply_fill.
+
+    The sell quantity is derived from the ledger's own btc (floored by lot
+    clip), so the position lands at EXACTLY zero — never negative. Any
+    overdraw would raise NegativeBalanceError inside apply_fill (covered by
+    test_apply_fill_rejects_negative_btc).
+    """
+    from execution.trader import OrderExecutor
+
+    monkeypatch.setattr(tr, "TRADE_LOG", str(tmp_path / "trades.csv"))
+    cfg = load_config()                            # dry-run
+    fetcher = _RunFetcher(_make_df())              # price 51000
+    p = _held_portfolio(tmp_path, entry="60000", btc="0.01", usdt="1000")
+    ex = OrderExecutor(cfg, fetcher, portfolio=p)  # REAL executor, fills apply
+
+    run_once(cfg, fetcher, _ExplodingLLM(), _StubRuleFilter(), _risk(), ex, portfolio=p)
+
+    assert p.btc == Decimal("0")                   # exact, not negative
+    assert p.usdt == Decimal("1510")               # 1000 + 0.01 * 51000
+    assert p.entry_price is None                   # position closed → cleared
+    assert "dry-" in Portfolio.load(tmp_path / "p.json")._applied.copy().pop()
+

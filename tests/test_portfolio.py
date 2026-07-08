@@ -341,3 +341,42 @@ def test_daily_pnl_zero_guard_on_zero_anchor(tmp_path):
     assert p.daily_pnl_pct("50000") == 0.0       # first call anchors at 0
     assert p.daily_pnl_pct("50000") == 0.0       # anchor 0 → guarded, no div/0
 
+
+# ── Entry price lifecycle (drives SL/TP exits) ────────────────────────────
+
+def test_entry_price_set_on_first_buy(tmp_path):
+    p = make(tmp_path)
+    assert p.entry_price is None
+    p.apply_fill("buy", "e1", "0.01", "50000")
+    assert p.entry_price == Decimal("50000")
+
+
+def test_entry_price_weighted_average_when_adding(tmp_path):
+    p = make(tmp_path, usdt="2000")
+    p.apply_fill("buy", "e1", "0.01", "50000")   # cost 500
+    p.apply_fill("buy", "e2", "0.01", "60000")   # cost 600
+    # (0.01*50000 + 0.01*60000) / 0.02 = 55000
+    assert p.entry_price == Decimal("55000")
+
+
+def test_entry_price_unchanged_on_partial_sell(tmp_path):
+    p = make(tmp_path)
+    p.apply_fill("buy", "e1", "0.01", "50000")
+    p.apply_fill("sell", "e2", "0.004", "55000")
+    assert p.btc == Decimal("0.006")
+    assert p.entry_price == Decimal("50000")     # realizing, not re-pricing
+
+
+def test_entry_price_cleared_on_full_exit(tmp_path):
+    p = make(tmp_path)
+    p.apply_fill("buy", "e1", "0.01", "50000")
+    p.apply_fill("sell", "e2", "0.01", "55000")
+    assert p.btc == Decimal("0")
+    assert p.entry_price is None
+
+
+def test_entry_price_persists_across_save_load(tmp_path):
+    p = make(tmp_path)
+    p.apply_fill("buy", "e1", "0.01", "50000")
+    p2 = Portfolio.load(tmp_path / "portfolio.json")
+    assert p2.entry_price == Decimal("50000")
