@@ -17,12 +17,12 @@ on the same account. An `RLock` makes each individual method call atomic so the
 balances and the applied-order-id set cannot be corrupted by interleaving.
 
 HOWEVER: the sequence `can_afford() -> place_order() -> apply_fill()` is NOT atomic
-across the order placement (another thread can apply a fill in between). Moreover,
-the news path (services/trade_pipeline.py) does NOT call `can_afford` at all — it
-is knowingly unguarded for now. Both facts mean a fill can still attempt to drive a
-balance negative under simultaneous operation. By design `apply_fill` then HALTS
-loudly (raises) rather than silently clamping, consistent with the reconciliation
-policy: a violation means our logic is wrong and we want to see it.
+across the order placement (another thread can apply a fill in between). Both the
+technical bot and the news pipeline call `can_afford` before placing, but the gap
+means a fill can still attempt to drive a balance negative under simultaneous
+operation. By design `apply_fill` then HALTS loudly (raises) rather than silently
+clamping, consistent with the reconciliation policy: a violation means our logic
+is wrong and we want to see it.
 
 RECONCILIATION POLICY
 ---------------------
@@ -51,6 +51,7 @@ import json
 import os
 import tempfile
 import threading
+from datetime import datetime, timezone
 from decimal import Decimal, getcontext
 from pathlib import Path
 from typing import Optional, Union
@@ -151,6 +152,8 @@ class Portfolio:
         applied_order_ids: Optional[list[str]] = None,
         base_ccy: str = "BTC",
         quote_ccy: str = "USDT",
+        day_start_equity: Optional[Number] = None,
+        day_start_date: str = "",
     ) -> None:
         self._lock = threading.RLock()
         self.base_ccy = base_ccy.upper()
@@ -161,6 +164,12 @@ class Portfolio:
         self.start_btc: Decimal = _d(start_btc) if start_btc is not None else self.btc
         self.state_file: Optional[str] = str(state_file) if state_file else None
         self._applied: set[str] = set(applied_order_ids or [])
+        # Daily PnL anchor — equity snapshot at the first observation of each
+        # UTC day. Rolled over by daily_pnl_pct().
+        self.day_start_equity: Optional[Decimal] = (
+            _d(day_start_equity) if day_start_equity is not None else None
+        )
+        self.day_start_date: str = day_start_date or ""
 
     # ── Mutation (the ONLY balance-changing path) ─────────────────────────
 
@@ -320,6 +329,37 @@ class Portfolio:
                 "equity": self.usdt + (self.btc * px),
             }
 
+    def daily_pnl_pct(self, price: Number) -> float:
+        """Return today's equity change as a fraction (e.g. -0.03 = down 3%).
+
+        Equity-based (usdt + btc*price), so it captures UNREALIZED drawdown on
+        a held position — a CSV aggregation of realized trades cannot. The
+        day-start equity anchor is persisted in the state file and rolled over
+        on the first observation of each UTC day. Idempotent within a day.
+
+        Returns 0.0 when no anchor exists yet (first-ever call sets one).
+        """
+        with self._lock:
+            px = _d(price)
+            equity = self.usdt + (self.btc * px)
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+            if self.day_start_date != today or self.day_start_equity is None:
+                self.day_start_date = today
+                self.day_start_equity = equity
+                self.save()
+                logger.info(
+                    f"Daily PnL anchor set for {today}: equity={equity}"
+                )
+                return 0.0
+
+            if self.day_start_equity <= 0:
+                return 0.0
+
+            return float(
+                (equity - self.day_start_equity) / self.day_start_equity
+            )
+
     # ── Persistence (atomic) ──────────────────────────────────────────────
 
     def save(self) -> None:
@@ -336,6 +376,12 @@ class Portfolio:
                 "start_usdt": str(self.start_usdt),
                 "start_btc": str(self.start_btc),
                 "applied_order_ids": sorted(self._applied),
+                "day_start_equity": (
+                    str(self.day_start_equity)
+                    if self.day_start_equity is not None
+                    else None
+                ),
+                "day_start_date": self.day_start_date,
             }
             fd, tmp = tempfile.mkstemp(
                 dir=str(path.parent), prefix=".portfolio.", suffix=".tmp"
@@ -366,6 +412,8 @@ class Portfolio:
             start_btc=data.get("start_btc"),
             state_file=str(state_file),
             applied_order_ids=data.get("applied_order_ids", []),
+            day_start_equity=data.get("day_start_equity"),
+            day_start_date=data.get("day_start_date", ""),
         )
 
     @classmethod

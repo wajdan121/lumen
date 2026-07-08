@@ -160,8 +160,15 @@ def run_once(cfg, fetcher, llm, rule_filter, risk, executor, portfolio=None) -> 
 
     if trade_allowed:
         open_pos = executor.get_open_positions()
+        # Equity-based daily PnL from the ledger — enforces MAX_DAILY_LOSS_PCT.
+        # Legacy no-portfolio path keeps 0.0 (limit unenforceable without a
+        # ledger). getattr keeps portfolio-like test stubs valid.
+        daily_pnl = 0.0
+        pnl_fn = getattr(portfolio, "daily_pnl_pct", None) if portfolio is not None else None
+        if callable(pnl_fn):
+            daily_pnl = pnl_fn(price)
         risk_ok, risk_reason = risk.can_trade(
-            daily_pnl_pct=0.0,  # TODO: derive from records/trades.csv
+            daily_pnl_pct=daily_pnl,
             open_positions=open_pos,
             side=llm_result["signal"],
         )

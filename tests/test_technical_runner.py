@@ -215,3 +215,36 @@ def test_run_once_skips_when_cannot_afford(tmp_path, monkeypatch):
     with open(tr.TRADE_LOG, newline="", encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
     assert "insufficient funds" in rows[-1]["filter_reasons"]
+
+
+def test_run_once_passes_ledger_daily_pnl_to_risk(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    monkeypatch.setattr(tr, "TRADE_LOG", str(tmp_path / "trades.csv"))
+    cfg = load_config()
+    fetcher = _RunFetcher(_make_df())
+    ex = _RecordingExecutor()
+
+    # Anchor today's equity at 200000 while actual equity is 100000 → -50%.
+    p = Portfolio(usdt="100000", btc="0", state_file=tmp_path / "p.json")
+    p.day_start_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    p.day_start_equity = Decimal("200000")
+
+    class _RecordingRisk:
+        def __init__(self):
+            self.daily_pnl_seen = None
+
+        def calculate_position_size(self, free_balance, price):
+            return 0.001
+
+        def can_trade(self, daily_pnl_pct, open_positions, side):
+            self.daily_pnl_seen = daily_pnl_pct
+            return True, ""
+
+    risk = _RecordingRisk()
+    run_once(cfg, fetcher, _StubLLM("BUY"), _StubRuleFilter(), risk, ex, portfolio=p)
+
+    # MAX_DAILY_LOSS_PCT is finally enforceable: the risk check received the
+    # ledger-derived equity PnL, not the old hardcoded 0.0.
+    assert risk.daily_pnl_seen == pytest.approx(-0.5)
+

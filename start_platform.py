@@ -11,6 +11,8 @@ import uvicorn
 from loguru import logger
 
 from config import load_config
+from core.bootstrap import build_portfolio, reconcile_with_exchange
+from core.portfolio import NegativeBalanceError, PortfolioReconciliationError
 from core.state import AgentStatus, PlatformState
 from data.fetcher import BinanceDataFetcher
 from execution.trader import OrderExecutor
@@ -22,7 +24,21 @@ from agents.news_agent import NewsAgent
 from ui.app import app, set_news_agent, set_trade_pipeline
 
 
-def _run_technical_bot(config, fetcher, executor, risk) -> None:
+def _halt_trading(state, telegram, msg: str) -> None:
+    """Pause trading and alert loudly — never silently continue on an
+    untrusted ledger (halt-and-alert policy)."""
+    logger.error(msg)
+    state.trading_enabled = False
+    state.technical_bot_status = AgentStatus.ERROR
+    state.add_log("ERROR", "tech_bot", msg)
+    if telegram:
+        try:
+            telegram.send_message(f"🛑 {msg}")
+        except Exception as tg_exc:
+            logger.error(f"Telegram alert failed: {tg_exc}")
+
+
+def _run_technical_bot(config, fetcher, executor, risk, portfolio, telegram) -> None:
     """Run the real technical trading loop in a daemon thread."""
     from strategy.llm_signal import LLMSignalGenerator
     from strategy.rule_filter import RuleFilter
@@ -52,17 +68,51 @@ def _run_technical_bot(config, fetcher, executor, risk) -> None:
         state.add_log("ERROR", "tech_bot", msg)
         return
 
+    # Startup reconcile (testnet only) — refuse to trade on a ledger that
+    # doesn't mirror the real account. The UI stays up so the operator can see
+    # the error; the thread exits and trading stays paused.
+    if config.trading_mode == "testnet":
+        try:
+            df0 = fetcher.fetch_ohlcv(config.symbol, config.timeframe, limit=1)
+            reconcile_with_exchange(portfolio, fetcher, config, float(df0.iloc[-1]["close"]))
+        except PortfolioReconciliationError as exc:
+            _halt_trading(
+                state, telegram,
+                f"Startup reconciliation failed — trading disabled: {exc}. "
+                f"Set START_USDT/START_BTC to your actual testnet balance, "
+                f"or delete the state file to re-seed.",
+            )
+            return
+        except Exception as exc:
+            logger.warning(f"Startup reconcile fetch failed (continuing): {exc}")
+
     state.technical_bot_status = AgentStatus.RUNNING
     state.add_log("INFO", "tech_bot", "Technical bot started")
     logger.info("Technical bot loop started.")
 
+    tick = 0
     while True:
         try:
             if not state.trading_enabled:
                 time.sleep(60)
                 continue
 
-            run_once(config, fetcher, llm, rule_filter, risk, executor)
+            run_once(config, fetcher, llm, rule_filter, risk, executor,
+                     portfolio=portfolio)
+            tick += 1
+            if (
+                config.trading_mode == "testnet"
+                and tick % config.reconcile_every_n_ticks == 0
+            ):
+                df_r = fetcher.fetch_ohlcv(config.symbol, config.timeframe, limit=1)
+                reconcile_with_exchange(
+                    portfolio, fetcher, config, float(df_r.iloc[-1]["close"])
+                )
+
+        except (NegativeBalanceError, PortfolioReconciliationError) as exc:
+            # Ledger-integrity failure — pause-and-alert; keep the thread alive
+            # so the UI stays informative. The loop idles on trading_enabled.
+            _halt_trading(state, telegram, f"LEDGER INTEGRITY FAILURE — trading paused: {exc}")
 
         except Exception as exc:
             logger.error(f"Technical bot tick error: {exc}", exc_info=True)
@@ -87,7 +137,11 @@ def main() -> None:
     logger.info(config)
 
     fetcher = BinanceDataFetcher(config.api_key, config.secret)
-    executor = OrderExecutor(config, fetcher)
+
+    # Ledger — ONE portfolio shared by both agents via the executor; the single
+    # source of truth for cash + position in platform mode (same as main.py).
+    portfolio = build_portfolio(config)
+    executor = OrderExecutor(config, fetcher, portfolio=portfolio)
     risk = RiskManager(config)
 
     # 1. Telegram
@@ -102,6 +156,7 @@ def main() -> None:
         executor=executor,
         risk_manager=risk,
         telegram_service=telegram,
+        portfolio=portfolio,
     )
 
     if isinstance(telegram, TelegramService):
@@ -156,7 +211,7 @@ def main() -> None:
     # 6. Technical bot thread
     tech_bot_thread = threading.Thread(
         target=_run_technical_bot,
-        args=(config, fetcher, executor, risk),
+        args=(config, fetcher, executor, risk, portfolio, telegram),
         daemon=True,
         name="tech-bot",
     )

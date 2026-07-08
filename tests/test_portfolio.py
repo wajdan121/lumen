@@ -294,3 +294,50 @@ def test_clip_valid_passthrough():
     )
     assert q == Decimal("0.01")
     assert reason is None
+
+
+# ── Daily PnL (equity-based, persisted anchor) ────────────────────────────
+
+def test_daily_pnl_first_call_anchors_and_returns_zero(tmp_path):
+    p = make(tmp_path, usdt="1000", btc="0.01")
+    assert p.daily_pnl_pct("50000") == 0.0
+    # anchor = 1000 + 0.01*50000 = 1500
+    assert p.day_start_equity == Decimal("1500")
+    assert p.day_start_date != ""
+
+
+def test_daily_pnl_tracks_unrealized_equity_change(tmp_path):
+    p = make(tmp_path, usdt="1000", btc="0.01")
+    p.daily_pnl_pct("50000")                     # anchor 1500
+    # price drops → equity 1000 + 0.01*40000 = 1400 → (1400-1500)/1500
+    assert p.daily_pnl_pct("40000") == pytest.approx(-100 / 1500)
+    # price rises → equity 1600 → +100/1500
+    assert p.daily_pnl_pct("60000") == pytest.approx(100 / 1500)
+
+
+def test_daily_pnl_rolls_over_on_new_utc_day(tmp_path):
+    p = make(tmp_path, usdt="1000", btc="0")
+    p.daily_pnl_pct("50000")
+    # Simulate yesterday's stale anchor at a different equity.
+    p.day_start_date = "2020-01-01"
+    p.day_start_equity = Decimal("999999")
+    assert p.daily_pnl_pct("50000") == 0.0       # re-anchored, not -99.9%
+    assert p.day_start_equity == Decimal("1000")
+    assert p.day_start_date != "2020-01-01"
+
+
+def test_daily_pnl_anchor_persists_across_save_load(tmp_path):
+    p = make(tmp_path, usdt="1000", btc="0.01")
+    p.daily_pnl_pct("50000")                     # anchors + saves
+    p2 = Portfolio.load(tmp_path / "portfolio.json")
+    assert p2.day_start_equity == Decimal("1500")
+    assert p2.day_start_date == p.day_start_date
+    # Same-day reload continues measuring from the SAME anchor.
+    assert p2.daily_pnl_pct("40000") == pytest.approx(-100 / 1500)
+
+
+def test_daily_pnl_zero_guard_on_zero_anchor(tmp_path):
+    p = make(tmp_path, usdt="0", btc="0")
+    assert p.daily_pnl_pct("50000") == 0.0       # first call anchors at 0
+    assert p.daily_pnl_pct("50000") == 0.0       # anchor 0 → guarded, no div/0
+

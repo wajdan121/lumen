@@ -27,6 +27,7 @@ from typing import Optional
 # pyrefly: ignore [missing-import]
 from loguru import logger
 
+from core.portfolio import NegativeBalanceError, PortfolioReconciliationError
 from core.state import PlatformState
 from models.signals import (
     Direction,
@@ -45,6 +46,10 @@ class NewsTradePipeline:
         executor: OrderExecutor instance (from execution.trader).
         risk_manager: RiskManager instance (from risk.manager).
         telegram_service: Optional TelegramService for confirmations.
+        portfolio: Optional Portfolio ledger. When present, sizing reads the
+            ledger's cash, can_afford() gates every order, and only the
+            ledger's tracked pair may be traded (any other asset would corrupt
+            the single-pair ledger via the executor's fill application).
     """
 
     def __init__(
@@ -53,11 +58,13 @@ class NewsTradePipeline:
         executor=None,
         risk_manager=None,
         telegram_service=None,
+        portfolio=None,
     ) -> None:
         self._cfg = config
         self._executor = executor
         self._risk = risk_manager
         self._telegram = telegram_service
+        self._portfolio = portfolio
         self._state = PlatformState()
 
         # Safety parameters from config
@@ -199,6 +206,18 @@ class NewsTradePipeline:
         if signal.direction == Direction.HOLD:
             reasons.append("Signal is HOLD — not actionable")
 
+        # 5. Ledger pair guard — the executor applies EVERY fill to the
+        # single-pair ledger, so an order on any other asset would be booked
+        # as the tracked pair and corrupt the ledger. Block before placing;
+        # skipping apply_fill after a real order would guarantee reconcile drift.
+        if self._portfolio is not None:
+            tracked = str(getattr(self._cfg, "symbol", "BTC/USDT")).replace("/", "").upper()
+            if signal.asset.upper() != tracked:
+                reasons.append(
+                    f"Asset {signal.asset} not tracked by the ledger "
+                    f"(ledger tracks {tracked})"
+                )
+
         return reasons
 
     def _execute_trade(self, trade: TradeRecord, signal: NewsSignal) -> TradeRecord:
@@ -236,25 +255,85 @@ class NewsTradePipeline:
             except Exception as _exc:
                 logger.debug(f"Price fetch skipped for sizing ({symbol_ccxt}): {_exc}")
 
-            quantity = 0.0
-            if self._risk:
-                free_balance = 1000.0  # TODO: fetch real balance for live mode
-                if asset_price > 0:
-                    quantity = self._risk.calculate_position_size(free_balance, asset_price)
-                else:
-                    quantity = 0.001  # minimum fallback when price unavailable
-
             side = signal.direction.value.lower()
+
+            if self._portfolio is not None:
+                # Ledger path: size off the tracked cash balance; never place
+                # an order we can't price or afford.
+                if asset_price <= 0:
+                    trade.status = TradeStatus.BLOCKED
+                    trade.block_reasons.append(
+                        "Price unavailable — cannot size safely"
+                    )
+                    self._state.add_blocked_trade(trade)
+                    return trade
+
+                quantity = 0.0
+                if self._risk:
+                    quantity = self._risk.calculate_position_size(
+                        float(self._portfolio.usdt), asset_price
+                    )
+                if quantity <= 0:
+                    trade.status = TradeStatus.BLOCKED
+                    trade.block_reasons.append("Position size is zero")
+                    self._state.add_blocked_trade(trade)
+                    return trade
+
+                if not self._portfolio.can_afford(side, quantity, asset_price):
+                    trade.status = TradeStatus.BLOCKED
+                    trade.block_reasons.append(
+                        f"Insufficient funds for {side} {quantity} @ {asset_price}"
+                    )
+                    self._state.add_blocked_trade(trade)
+                    return trade
+
+                order_qty = quantity
+            else:
+                # Legacy path (no ledger): representative balance + minimum floor.
+                quantity = 0.0
+                if self._risk:
+                    free_balance = 1000.0
+                    if asset_price > 0:
+                        quantity = self._risk.calculate_position_size(
+                            free_balance, asset_price
+                        )
+                    else:
+                        quantity = 0.001  # minimum fallback when price unavailable
+                order_qty = max(quantity, 0.001)
+
             order = self._executor.place_order(
-                signal.asset.replace("USDT", "/USDT"),
+                symbol_ccxt,
                 side,
-                max(quantity, 0.001),
+                order_qty,
+                ref_price=asset_price if asset_price > 0 else None,
             )
 
             trade.status = TradeStatus.EXECUTED
             trade.order_id = str(order.get("id", ""))
             trade.quantity = quantity
             trade.price = float(order.get("fill_price", order.get("price", 0)))
+
+        except (NegativeBalanceError, PortfolioReconciliationError) as exc:
+            # Ledger-integrity failure — halt-in-place. NewsAgent swallows
+            # callback exceptions, so re-raising would be SILENT (the opposite
+            # of halt-and-alert). Pause trading, alert loudly, record the block.
+            logger.error(f"LEDGER INTEGRITY FAILURE — pausing trading: {exc}")
+            self._state.trading_enabled = False
+            self._state.add_log(
+                "ERROR", "trade_pipeline",
+                f"LEDGER INTEGRITY FAILURE — trading paused: {exc}",
+            )
+            if self._telegram:
+                try:
+                    self._telegram.send_message(
+                        f"🛑 LEDGER INTEGRITY FAILURE — trading paused: {exc}"
+                    )
+                except Exception as tg_exc:
+                    logger.error(f"Telegram alert failed: {tg_exc}")
+            trade.status = TradeStatus.BLOCKED
+            trade.block_reasons.append(f"Ledger integrity failure: {exc}")
+            self._state.add_blocked_trade(trade)
+            return trade
 
         except Exception as exc:
             logger.error(f"Trade execution failed: {exc}")

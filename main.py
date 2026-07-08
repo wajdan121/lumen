@@ -28,9 +28,9 @@ from pathlib import Path
 from loguru import logger
 
 from config import load_config
+from core.bootstrap import build_portfolio, reconcile_with_exchange
 from core.portfolio import (
     NegativeBalanceError,
-    Portfolio,
     PortfolioReconciliationError,
 )
 from data.fetcher import BinanceDataFetcher
@@ -48,38 +48,6 @@ def _on_shutdown(sig, _frame) -> None:
     global _running
     logger.info(f"Shutdown signal {sig} received — stopping after current tick…")
     _running = False
-
-
-def _split_symbol(symbol: str) -> tuple:
-    parts = str(symbol).split("/")
-    if len(parts) == 2:
-        return parts[0].upper(), parts[1].upper()
-    return "BTC", "USDT"
-
-
-def _exchange_balances(fetcher, base: str, quote: str) -> tuple:
-    """Return (quote_total, base_total) from the exchange balance dict."""
-    bal = fetcher.fetch_balance()
-
-    def _tot(ccy: str) -> float:
-        entry = bal.get(ccy) or {}
-        return float(entry.get("total") or 0.0)
-
-    return _tot(quote), _tot(base)
-
-
-def _reconcile(portfolio, fetcher, cfg, ref_price: float) -> None:
-    """Reconcile the ledger against the exchange. Testnet only — see .env.example.
-
-    In dry-run/paper there is no authoritative exchange balance to compare
-    against (simulated fills never move the real balance), so we skip.
-    Raises PortfolioReconciliationError on drift (halt-and-alert).
-    """
-    if cfg.trading_mode != "testnet":
-        return
-    base, quote = _split_symbol(cfg.symbol)
-    ex_usdt, ex_btc = _exchange_balances(fetcher, base, quote)
-    portfolio.reconcile(ex_usdt, ex_btc, ref_price)
 
 
 # ── Entry point ────────────────────────────────────────────────────────────
@@ -136,13 +104,7 @@ def main() -> None:
     risk = RiskManager(cfg)
 
     # Ledger — single source of truth for cash + position.
-    base, quote = _split_symbol(cfg.symbol)
-    portfolio = Portfolio.load_or_init(
-        state_file=cfg.portfolio_state_file,
-        start_usdt=cfg.start_usdt,
-        start_btc=cfg.start_btc,
-    )
-    portfolio.base_ccy, portfolio.quote_ccy = base, quote
+    portfolio = build_portfolio(cfg)
     executor = OrderExecutor(cfg, fetcher, portfolio=portfolio)
 
     # Startup reconcile — testnet only. Refuse to start on drift — a mismatch
@@ -152,7 +114,7 @@ def main() -> None:
     if cfg.trading_mode == "testnet":
         try:
             df0 = fetcher.fetch_ohlcv(cfg.symbol, cfg.timeframe, limit=1)
-            _reconcile(portfolio, fetcher, cfg, float(df0.iloc[-1]["close"]))
+            reconcile_with_exchange(portfolio, fetcher, cfg, float(df0.iloc[-1]["close"]))
         except PortfolioReconciliationError as exc:
             logger.error(f"Startup reconciliation failed — refusing to start: {exc}")
             logger.error(
@@ -172,7 +134,7 @@ def main() -> None:
             tick += 1
             if cfg.trading_mode == "testnet" and tick % cfg.reconcile_every_n_ticks == 0:
                 df_r = fetcher.fetch_ohlcv(cfg.symbol, cfg.timeframe, limit=1)
-                _reconcile(portfolio, fetcher, cfg, float(df_r.iloc[-1]["close"]))
+                reconcile_with_exchange(portfolio, fetcher, cfg, float(df_r.iloc[-1]["close"]))
         except (NegativeBalanceError, PortfolioReconciliationError) as exc:
             # Ledger-integrity failure — pause-and-alert. Stop the loop so the
             # operator can inspect; do NOT keep trading on an untrusted ledger.
