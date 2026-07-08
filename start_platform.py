@@ -221,11 +221,29 @@ def main() -> None:
             provider_init_error = f"News Agent LLM provider failed to initialise: {exc}"
             logger.error(provider_init_error)
 
-    # 4. News Agent
+    # 4. News Agent — with a real RSS fetcher when feeds are configured.
+    # NEWS_RSS_FEEDS= (explicit empty) falls back to the placeholder fetcher.
     if provider:
+        news_fetcher = None
+        if config.news_rss_feeds:
+            from services.news_fetcher import create_rss_fetcher
+
+            news_fetcher = create_rss_fetcher(
+                config.news_rss_feeds,
+                timeout=config.news_fetch_timeout_seconds,
+            )
+            logger.info(
+                f"News fetcher: RSS ({len(config.news_rss_feeds)} feeds)"
+            )
+        else:
+            logger.warning(
+                "NEWS_RSS_FEEDS is empty — News Agent will use the placeholder "
+                "fetcher (no headlines)"
+            )
         news_agent = NewsAgent(
             llm_provider=provider,
             config=config,
+            news_fetcher=news_fetcher,
             on_signal=pipeline.process_signal,
         )
         logger.info("NewsAgent configured — click 'Start News Agent' in the UI to activate it")

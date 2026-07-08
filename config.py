@@ -71,6 +71,22 @@ class Config:
     )
     news_asset_cooldown_seconds: int = field(default_factory=lambda: int(os.getenv("NEWS_ASSET_COOLDOWN_SECONDS", "900")))
     news_max_trades_per_day: int = field(default_factory=lambda: int(os.getenv("NEWS_MAX_TRADES_PER_DAY", "5")))
+    # RSS headline sources (comma-separated URLs). Explicit empty value
+    # (NEWS_RSS_FEEDS=) disables RSS and falls back to the placeholder fetcher.
+    news_rss_feeds: list = field(
+        default_factory=lambda: [
+            u.strip()
+            for u in os.getenv(
+                "NEWS_RSS_FEEDS",
+                "https://www.coindesk.com/arc/outboundfeeds/rss/,"
+                "https://cointelegraph.com/rss",
+            ).split(",")
+            if u.strip()
+        ]
+    )
+    news_fetch_timeout_seconds: int = field(
+        default_factory=lambda: int(os.getenv("NEWS_FETCH_TIMEOUT_SECONDS", "10"))
+    )
 
     # ── UI ────────────────────────────────────────────────────────────────
     ui_host: str = field(default_factory=lambda: os.getenv("UI_HOST", "127.0.0.1"))
@@ -179,6 +195,10 @@ class Config:
         if self.take_profit_pct < 0:
             raise ValueError(
                 f"TAKE_PROFIT_PCT must be >= 0 (0 disables), got: {self.take_profit_pct}"
+            )
+        if self.news_fetch_timeout_seconds < 1:
+            raise ValueError(
+                f"NEWS_FETCH_TIMEOUT_SECONDS must be >= 1, got: {self.news_fetch_timeout_seconds}"
             )
         # Hard safety: refuse anything that looks like a mainnet key
         if "mainnet" in (self.api_key + self.secret).lower():
