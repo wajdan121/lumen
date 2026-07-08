@@ -24,9 +24,12 @@ A fully ledger-anchored testnet run is in progress to produce a clean trading lo
 | Technical bot (indicators → LLM suggestion → rule filter → risk → order) | Working |
 | Deterministic rule filter + risk checks | Working |
 | Testnet order execution + audit logging | Working |
-| Portfolio ledger (sizing, `can_afford`, reconcile, persisted state) — `main.py` | Integrated |
-| Portfolio ledger in `start_platform.py` (platform path) | Not yet wired (legacy path) |
-| News agent fetcher | Placeholder (returns empty list — wire in your own) |
+| Portfolio ledger (sizing, `can_afford`, reconcile, persisted state) — both entry points | Integrated |
+| Daily loss limit (`MAX_DAILY_LOSS_PCT`) — equity-based, enforced from the ledger | Working |
+| Stop-loss / take-profit exits (deterministic, pre-LLM) | Working |
+| News agent fetcher | RSS (CoinDesk + CoinTelegraph by default; configurable) |
+| Dashboard portfolio panel + technical bot decision feed | Working |
+| CI (GitHub Actions, hermetic test suite) | Configured |
 | LLM-strategy backtest | Not built (the included backtester uses a momentum rule, not the LLM) |
 
 ---
@@ -55,6 +58,7 @@ main.py                    (standalone CLI bot — same tick logic, no UI)
 **The two agents are fully independent.** They share a data fetcher and executor but make no joint decisions. Signals from one never gate or trigger the other.
 
 **Technical bot decision flow (every tick):**
+0. Deterministic exit check — if the held position is beyond `STOP_LOSS_PCT` / `TAKE_PROFIT_PCT` from its average entry, sell it immediately (LLM not consulted)
 1. Fetch OHLCV candles from Binance Testnet
 2. Compute RSI, MACD, EMA, SMA
 3. Ask LLM (Qwen via DashScope) for a BUY/SELL/HOLD *suggestion* (skipped → HOLD if no `DASHSCOPE_API_KEY`, e.g. in dry-run)
@@ -261,9 +265,9 @@ Daily log files are written to `records/bot_YYYY-MM-DD.log`.
 
 ---
 
-## News fetcher (placeholder)
+## News fetcher (RSS)
 
-`agents/news_agent.py` ships with a placeholder news fetcher that returns an empty list. To activate the News Agent, replace `_default_news_fetcher` with a real implementation that returns a list of headline strings. Any RSS feed, news API, or scraper works — the agent only needs strings.
+The News Agent fetches headlines from RSS/Atom feeds (`services/news_fetcher.py`, stdlib-only). Defaults to CoinDesk + CoinTelegraph; configure with `NEWS_RSS_FEEDS` (comma-separated URLs). A dead feed is skipped with a warning — the scan continues with whatever succeeded. Setting `NEWS_RSS_FEEDS=` (explicitly empty) falls back to the original no-op placeholder fetcher.
 
 ---
 
