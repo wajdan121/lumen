@@ -131,6 +131,11 @@ class Config:
     ema_fast: int = 9
     ema_slow: int = 21
 
+    # ── Filter tuning (shadow-mode knobs) ──────────────────────────────────
+    macd_buffer: float = 0.0
+    ema_buffer_pct: float = 0.0
+    ignore_trend_on_oversold: bool = False
+
     # ── Loop ──────────────────────────────────────────────────────────────
     loop_interval_seconds: int = field(
         default_factory=lambda: int(os.getenv("LOOP_INTERVAL_SECONDS", "3600"))

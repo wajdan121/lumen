@@ -143,7 +143,7 @@ class _StubFilterResult:
 
 
 class _StubRuleFilter:
-    def evaluate(self, df, signal):
+    def evaluate(self, df, signal, filter_cfg=None):
         return _StubFilterResult(True)
 
 

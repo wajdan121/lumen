@@ -15,6 +15,9 @@ def config():
     cfg.rsi_overbought = 70.0
     cfg.ema_fast = 9
     cfg.ema_slow = 21
+    cfg.macd_buffer = 0.0
+    cfg.ema_buffer_pct = 0.0
+    cfg.ignore_trend_on_oversold = False
     return cfg
 
 

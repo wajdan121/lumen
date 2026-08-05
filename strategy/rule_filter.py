@@ -7,9 +7,10 @@ deterministic rule disagrees, the trade is blocked.
 Rules checked:
   1. LLM signal must not be HOLD.
   2. RSI must not be in extreme territory for the requested direction.
-  3. MACD histogram direction must agree with the signal.
-  4. Price must be on the correct side of the fast EMA.
-  5. Enough candles must exist for reliable indicator values.
+  3. (mean-reversion skip — conditionally bypasses MACD + EMA)
+  4. MACD histogram direction must agree with the signal.
+  5. Price must be on the correct side of the fast EMA.
+  6. Enough candles must exist for reliable indicator values.
 """
 
 from dataclasses import dataclass, field
@@ -29,17 +30,23 @@ class RuleFilter:
     def __init__(self, config) -> None:
         self._cfg = config
 
-    def evaluate(self, df, llm_signal: str) -> FilterResult:
+    def evaluate(self, df, llm_signal: str, filter_cfg=None) -> FilterResult:
         """
         Run all deterministic checks.
 
         Args:
             df: DataFrame with OHLCV columns + computed indicators.
             llm_signal: "BUY", "SELL", or "HOLD" from the LLM.
+            filter_cfg: Optional config-like object with threshold fields
+                (rsi_overbought, rsi_oversold, macd_buffer, ema_buffer_pct,
+                ignore_trend_on_oversold, ema_fast).  When None, self._cfg
+                is used — this is the default for live trading.
 
         Returns:
             FilterResult with allowed=True only if every check passes.
         """
+        cfg = filter_cfg if filter_cfg is not None else self._cfg
+
         # Rule 1 — fast exit: HOLD always blocked
         if llm_signal == "HOLD":
             return FilterResult(allowed=False, reasons=["LLM signal is HOLD"])
@@ -50,29 +57,38 @@ class RuleFilter:
 
         # ── Rule 2: RSI extreme territory ────────────────────────────────
         rsi = float(last.get("rsi", 50))
-        if llm_signal == "BUY" and rsi >= self._cfg.rsi_overbought:
+        if llm_signal == "BUY" and rsi >= cfg.rsi_overbought:
             reasons.append(
-                f"RSI={rsi:.1f} is overbought (>= {self._cfg.rsi_overbought})"
+                f"RSI={rsi:.1f} is overbought (>= {cfg.rsi_overbought})"
             )
             checks.append(False)
-        elif llm_signal == "SELL" and rsi <= self._cfg.rsi_oversold:
+        elif llm_signal == "SELL" and rsi <= cfg.rsi_oversold:
             reasons.append(
-                f"RSI={rsi:.1f} is oversold (<= {self._cfg.rsi_oversold})"
+                f"RSI={rsi:.1f} is oversold (<= {cfg.rsi_oversold})"
             )
             checks.append(False)
         else:
             checks.append(True)
 
+        # ── Mean-reversion skip: oversold BUY bypasses MACD + EMA ────────
+        skip_trend = (
+            cfg.ignore_trend_on_oversold
+            and llm_signal == "BUY"
+            and rsi <= cfg.rsi_oversold
+        )
+
         # ── Rule 3: MACD histogram direction ─────────────────────────────
         macd_hist = float(last.get("macd_hist", 0))
-        if llm_signal == "BUY" and macd_hist <= 0:
+        if skip_trend:
+            checks.append(True)
+        elif llm_signal == "BUY" and macd_hist <= -cfg.macd_buffer:
             reasons.append(
-                f"MACD histogram is negative ({macd_hist:.6f}) — not bullish"
+                f"MACD histogram {macd_hist:.6f} <= -{cfg.macd_buffer} — not bullish"
             )
             checks.append(False)
-        elif llm_signal == "SELL" and macd_hist >= 0:
+        elif llm_signal == "SELL" and macd_hist >= cfg.macd_buffer:
             reasons.append(
-                f"MACD histogram is positive ({macd_hist:.6f}) — not bearish"
+                f"MACD histogram {macd_hist:.6f} >= {cfg.macd_buffer} — not bearish"
             )
             checks.append(False)
         else:
@@ -80,15 +96,19 @@ class RuleFilter:
 
         # ── Rule 4: Price vs fast EMA ─────────────────────────────────────
         price = float(last["close"])
-        ema_fast_val = float(last.get(f"ema_{self._cfg.ema_fast}", price))
-        if llm_signal == "BUY" and price < ema_fast_val:
+        ema_fast_val = float(last.get(f"ema_{cfg.ema_fast}", price))
+        if skip_trend:
+            checks.append(True)
+        elif llm_signal == "BUY" and price < ema_fast_val * (1 - cfg.ema_buffer_pct):
             reasons.append(
-                f"Price {price:.2f} < EMA{self._cfg.ema_fast} {ema_fast_val:.2f}"
+                f"Price {price:.2f} < EMA{cfg.ema_fast} {ema_fast_val:.2f} "
+                f"(buffer {cfg.ema_buffer_pct:.4f})"
             )
             checks.append(False)
-        elif llm_signal == "SELL" and price > ema_fast_val:
+        elif llm_signal == "SELL" and price > ema_fast_val * (1 + cfg.ema_buffer_pct):
             reasons.append(
-                f"Price {price:.2f} > EMA{self._cfg.ema_fast} {ema_fast_val:.2f}"
+                f"Price {price:.2f} > EMA{cfg.ema_fast} {ema_fast_val:.2f} "
+                f"(buffer {cfg.ema_buffer_pct:.4f})"
             )
             checks.append(False)
         else:

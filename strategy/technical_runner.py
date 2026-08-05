@@ -19,6 +19,12 @@ from indicators.technical import compute_all
 from strategy.llm_signal import build_market_snapshot
 
 TRADE_LOG = "records/trades.csv"
+SHADOW_LOG = "records/shadow_trades.csv"
+
+_SHADOW_FIELDS = [
+    "timestamp", "variant", "symbol", "llm_signal", "allowed",
+    "reasons", "price", "rsi", "macd_hist", "ema_fast_val",
+]
 
 # Current schema — includes the REAL fill data normalized by the executor.
 _CSV_FIELDS = [
@@ -89,6 +95,19 @@ def _append_decision(row: dict) -> None:
     _validate_or_init_header(TRADE_LOG)
     with open(TRADE_LOG, "a", newline="", encoding="utf-8") as fh:
         csv.DictWriter(fh, fieldnames=_CSV_FIELDS, extrasaction="ignore").writerow(row)
+
+
+def _shadow_append_rows(rows: list[dict]) -> None:
+    """Append shadow-mode filter results to the shadow trades CSV."""
+    p = Path(SHADOW_LOG)
+    write_header = not p.exists() or p.stat().st_size == 0
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(SHADOW_LOG, "a", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=_SHADOW_FIELDS, extrasaction="ignore")
+        if write_header:
+            w.writeheader()
+        for row in rows:
+            w.writerow(row)
 
 
 def _size_with_portfolio(side, price, risk, portfolio, fetcher, cfg):
@@ -267,6 +286,35 @@ def run_once(cfg, fetcher, llm, rule_filter, risk, executor, portfolio=None,
 
     # 4. Deterministic rule filter
     filter_result = rule_filter.evaluate(df, llm_result["signal"])
+
+    # 4b. Shadow-mode filter evaluation — all 5 variants logged for analysis.
+    # Only the real filter_result above gates actual order placement.
+    from strategy.shadow_filter import build_variants
+
+    shadow_variants = build_variants(cfg)
+    last = df.iloc[-1]
+    shadow_price = float(last["close"])
+    rsi_val = float(last.get("rsi", 50))
+    macd_hist_val = float(last.get("macd_hist", 0))
+    ema_fast_val = float(last.get(f"ema_{cfg.ema_fast}", shadow_price))
+    shadow_rows: list[dict] = []
+
+    for variant_name, filter_cfg in shadow_variants.items():
+        sr = rule_filter.evaluate(df, llm_result["signal"], filter_cfg=filter_cfg)
+        shadow_rows.append({
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "variant": variant_name,
+            "symbol": cfg.symbol,
+            "llm_signal": llm_result["signal"],
+            "allowed": sr.allowed,
+            "reasons": "; ".join(sr.reasons),
+            "price": shadow_price,
+            "rsi": rsi_val,
+            "macd_hist": macd_hist_val,
+            "ema_fast_val": ema_fast_val,
+        })
+
+    _shadow_append_rows(shadow_rows)
 
     # 5. Risk checks
     trade_allowed = filter_result.allowed
